@@ -1,10 +1,13 @@
 # Decision Rules
 
-## A. 选择回复基调
-- 审稿意见正确且有证据支持：`Accept and revise`
-- 意见部分成立：`Partially accept with bounded revision`
-- 意见与研究边界冲突：`Respectfully disagree with evidence`
-- 审稿建议超出当前工作范围但有价值：`Alternative improvement`
+## A. 选择回复基调（四大核心姿态）
+规范化回复策略统一收敛支持四大核心姿态：
+1. **Accept**（完全接受）：审稿意见正确且有证据支持。致谢并严格按照建议修改论文，正文必须有对应的修改片段（`revised_excerpt_en` 必须提供具体修订）。
+2. **Partial**（部分接受）：意见部分成立。分点肯定合理部分并做有限修改，委婉推回不适用的部分；正文提供针对性的修改片段。
+3. **Push back**（纯反驳 / 坚守立场）：审稿意见因误解或超出研究范围，坚持原文不予采纳。以扎实证据（已发表文献、现有数据、方法学论据）和外交礼貌进行推回。**当选择 Push back 纯反驳且正文无需修改时，正文 `revised_excerpt_en` 与 `revised_excerpt_zh` 可填“无”（或“none”/“n/a”/“no change”/“无需修改”），门禁严格放行，不视为占位符拦截。**
+4. **Acknowledge**（知悉/解释）：主要针对审稿人的提示性评论、赞赏或一般性评论，进行礼貌回应与解释，无需对主稿正文实质改动，`revised_excerpt_en` 亦可填无修改词。
+
+> 注：对应旧版映射关系为：`Accept and revise` → `Accept`；`Partially accept with bounded revision` / `Alternative improvement` → `Partial`；`Respectfully disagree with evidence` → `Push back`。
 
 ## B. 英文高频句式
 > **与去 AI 禁词表的口径（务必一致）**：下列致谢/缓冲句是**允许**的外交缓冲，不属于被禁的"空致谢"。禁的是副词叠加的浮夸致谢（"we greatly/sincerely/deeply appreciate"）、"this is an excellent suggestion"、以及 ≥3 条回复用同一句开头。缓冲句只用**一句**，其后必须紧跟实质回应；Push back / Partial 基调尤其可用一句缓冲软化否定。`risk_check.py` 的 `ai_appreciation` 正则已按此放行无副词的单句致谢。

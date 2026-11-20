@@ -25,7 +25,16 @@ from build_full_package import (
 REQUIRED_UNIT_KEYS = ["unit_id", "order", "reviewer", "section", "comment_number", "title", "source", "links", "content", "status"]
 REQUIRED_CONTENT_KEYS = ["reviewer_comment_zh", "reviewer_comment_en", "response_en", "atomic_location", "revised_excerpt_en", "notes_core_zh", "notes_support_zh", "evidence"]
 REQUIRED_LINK_KEYS = ["anchors", "manuscript_unit_ids", "si_unit_ids"]
-PLACEHOLDERS = {"", "none", "n/a", "无", "not provided by user", "[ai_fill_required] response to reviewer in english.", "[ai_fill_required] revised manuscript/si text in english."}
+PLACEHOLDERS = {"", "not provided by user", "[ai_fill_required] response to reviewer in english.", "[ai_fill_required] revised manuscript/si text in english."}
+NO_CHANGE_WORDS = {"无", "none", "n/a", "no change", "not applicable", "无需修改", "无修改"}
+REBUTTAL_STRATEGIES = {
+    "push back",
+    "acknowledge",
+    "respectfully disagree with evidence",
+    "respectfully disagree",
+    "rebuttal",
+    "no change",
+}
 
 
 def _norm(s: object) -> str:
@@ -39,6 +48,15 @@ def _is_placeholder_text(v: object) -> bool:
     if n in PLACEHOLDERS:
         return True
     return ("待ai" in n) or ("ai_fill_required" in n)
+
+
+def _is_no_change_text(v: object) -> bool:
+    return _norm(v) in NO_CHANGE_WORDS
+
+
+def _is_rebuttal_strategy(strategy: object) -> bool:
+    s = _norm(strategy)
+    return any(reb in s for reb in REBUTTAL_STRATEGIES)
 
 
 def read_json(path: Path):
@@ -279,23 +297,35 @@ def main() -> int:
         revised_en = _norm(content.get("revised_excerpt_en"))
         original_en = _norm(content.get("original_excerpt_en"))
         excerpt_state = _norm(status.get("excerpt_state"))
+        strategy = content.get("strategy", "")
+        is_rebuttal = _is_rebuttal_strategy(strategy)
 
         if not args.allow_placeholder and _is_placeholder_text(response_en):
             errors.append(f"Unit {u.get('unit_id')} response_en is placeholder/empty")
 
-        if not args.allow_placeholder and _is_placeholder_text(revised_en):
-            errors.append(f"Unit {u.get('unit_id')} revised_excerpt_en is placeholder/empty")
+        if not args.allow_placeholder:
+            if _is_placeholder_text(revised_en):
+                errors.append(f"Unit {u.get('unit_id')} revised_excerpt_en is placeholder/empty")
+            elif _is_no_change_text(revised_en):
+                if not is_rebuttal:
+                    errors.append(f"Unit {u.get('unit_id')} revised_excerpt_en is no-change but strategy is '{strategy}' (only rebuttal/Push back allowed)")
+                # If is_rebuttal, no-change text is legally valid: PASS without error
 
         if not args.allow_placeholder:
             ai_fields = [
                 ("reviewer_comment_zh", content.get("reviewer_comment_zh")),
                 ("reviewer_intent_zh", content.get("reviewer_intent_zh")),
                 ("response_zh", content.get("response_zh")),
-                ("revised_excerpt_zh", content.get("revised_excerpt_zh")),
             ]
             for field_name, value in ai_fields:
                 if _is_placeholder_text(value):
                     errors.append(f"Unit {u.get('unit_id')} {field_name} is placeholder/empty")
+
+            revised_zh_val = content.get("revised_excerpt_zh")
+            if _is_placeholder_text(revised_zh_val):
+                errors.append(f"Unit {u.get('unit_id')} revised_excerpt_zh is placeholder/empty")
+            elif _is_no_change_text(revised_zh_val) and not is_rebuttal:
+                errors.append(f"Unit {u.get('unit_id')} revised_excerpt_zh is no-change but strategy is '{strategy}' (only rebuttal/Push back allowed)")
 
             notes_core = content.get("notes_core_zh", [])
             notes_support = content.get("notes_support_zh", [])
@@ -304,7 +334,8 @@ def main() -> int:
             if not notes_support or any(_is_placeholder_text(x) for x in notes_support):
                 errors.append(f"Unit {u.get('unit_id')} notes_support_zh is placeholder/empty")
 
-        if original_en not in PLACEHOLDERS and revised_en not in PLACEHOLDERS and revised_en == original_en:
+        all_placeholders_or_no_change = PLACEHOLDERS | NO_CHANGE_WORDS
+        if original_en not in all_placeholders_or_no_change and revised_en not in all_placeholders_or_no_change and revised_en == original_en:
             errors.append(f"Unit {u.get('unit_id')} revised_excerpt_en is identical to original_excerpt_en")
 
         if excerpt_state == "needs_manual_revision" and not args.allow_placeholder:
