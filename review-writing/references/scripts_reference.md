@@ -16,6 +16,7 @@ All scripts are in `[project]/scripts/` (copied from skill directory during Phas
 | `validate_citations.py` | DOI/PMID online validation | All |
 | `citation_guard.py` | Anti-hallucination guard | All |
 | `check_global_citation_sequence.py` | Verify global [1..N] citation continuity | All |
+| `citation_remapper.py` | Sequential citation renumbering [1..M] by first appearance & sequence checking (supports `--allow-subset` and `--remap`) | All |
 
 ## `state_manager.py` commands
 
