@@ -111,6 +111,76 @@ def estimate_pages(total_words: int, words_per_page: int = 800) -> int:
     return math.ceil(total_words / words_per_page) if total_words > 0 else 0
 
 
+def estimate_pages_detailed(
+    total_words: int,
+    figures_count: int = 0,
+    tables_count: int = 0,
+    refs_count: int = 0,
+    words_per_page: int = 800,
+    fig_page_equivalent: float = 0.35,
+    table_page_equivalent: float = 0.25,
+    refs_per_page: int = 30,
+    warning_page_threshold: int = 28,
+) -> dict:
+    """综合物理排版估算模型：考虑正文文字、插图/图版、表格、参考文献，并对超过阈值（如28页）预警。
+
+    参数：
+        total_words: 正文字数
+        figures_count: 预计/统计插图或图版数（默认折算 0.35 页/幅）
+        tables_count: 预计/统计表格数（默认折算 0.25 页/张）
+        refs_count: 参考文献篇数（默认折算 30 篇/页）
+        words_per_page: 正文字数换算比例（默认 800 字/页）
+        fig_page_equivalent: 单幅插图折算页数
+        table_page_equivalent: 单张表格折算页数
+        refs_per_page: 参考文献每页容量
+        warning_page_threshold: 物理版面预警阈值（默认 28 页）
+    """
+    text_pages = total_words / words_per_page if total_words > 0 else 0.0
+    fig_pages = figures_count * fig_page_equivalent
+    table_pages = tables_count * table_page_equivalent
+    ref_pages = refs_count / refs_per_page if refs_count > 0 else 0.0
+
+    raw_total_pages = text_pages + fig_pages + table_pages + ref_pages
+    estimated_pages = math.ceil(raw_total_pages) if raw_total_pages > 0 else 0
+
+    is_warning = estimated_pages > warning_page_threshold
+
+    return {
+        "estimated_pages": estimated_pages,
+        "raw_total_pages": round(raw_total_pages, 2),
+        "warning_threshold": warning_page_threshold,
+        "is_warning": is_warning,
+        "warning_message": (
+            f"物理排版估算预计达 {estimated_pages} 页（> {warning_page_threshold} 页预警线），"
+            "极易在合并排版后突破 30 页国自然评审心理防线或硬上限，建议精简图文规模！"
+            if is_warning
+            else "物理排版估算在安全受控区间内。"
+        ),
+        "breakdown": {
+            "text": {
+                "words": total_words,
+                "words_per_page": words_per_page,
+                "equivalent_pages": round(text_pages, 2),
+            },
+            "figures": {
+                "count": figures_count,
+                "page_per_figure": fig_page_equivalent,
+                "equivalent_pages": round(fig_pages, 2),
+            },
+            "tables": {
+                "count": tables_count,
+                "page_per_table": table_page_equivalent,
+                "equivalent_pages": round(table_pages, 2),
+            },
+            "references": {
+                "count": refs_count,
+                "refs_per_page": refs_per_page,
+                "equivalent_pages": round(ref_pages, 2),
+            },
+        },
+    }
+
+
 def summary(sections_dir: Path, pattern: str = "*.md", words_per_page: int = 800) -> dict:
     data = count_all(sections_dir, pattern)
     total = data["__total__"]
@@ -171,6 +241,14 @@ def main() -> int:
     p_pages = sub.add_parser("page-estimate")
     p_pages.add_argument("total_words", type=int)
     p_pages.add_argument("--words-per-page", type=int, default=800)
+    p_pages.add_argument("--figures", type=int, default=0, help="Number of figures/plates")
+    p_pages.add_argument("--tables", type=int, default=0, help="Number of tables")
+    p_pages.add_argument("--refs", type=int, default=0, help="Number of references")
+    p_pages.add_argument("--fig-page-equiv", type=float, default=0.35, help="Page equivalent per figure")
+    p_pages.add_argument("--table-page-equiv", type=float, default=0.25, help="Page equivalent per table")
+    p_pages.add_argument("--refs-per-page", type=int, default=30, help="References per page")
+    p_pages.add_argument("--warning-threshold", type=int, default=28, help="Page warning threshold")
+    p_pages.add_argument("--detailed", action="store_true", help="Output detailed JSON breakdown and warning")
 
     p_summary = sub.add_parser("summary")
     p_summary.add_argument("sections_dir")
@@ -197,7 +275,21 @@ def main() -> int:
         return 0
 
     if args.cmd == "page-estimate":
-        print(estimate_pages(args.total_words, args.words_per_page))
+        if args.detailed:
+            res = estimate_pages_detailed(
+                total_words=args.total_words,
+                figures_count=args.figures,
+                tables_count=args.tables,
+                refs_count=args.refs,
+                words_per_page=args.words_per_page,
+                fig_page_equivalent=args.fig_page_equiv,
+                table_page_equivalent=args.table_page_equiv,
+                refs_per_page=args.refs_per_page,
+                warning_page_threshold=args.warning_threshold,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(estimate_pages(args.total_words, args.words_per_page))
         return 0
 
     if args.cmd == "summary":

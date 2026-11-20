@@ -292,10 +292,13 @@ def _v11(cm: dict[str, Any]) -> bool:
 
 def _v12(cm: dict[str, Any]) -> bool:
     """V-12: 每个M须有非空alternative_plan（备选技术路线）。"""
-    return all(
-        bool((m.get("alternative_plan") or "").strip())
-        for m in cm.get("methodologies", [])
-    )
+    for m in cm.get("methodologies", []):
+        # 常识化松绑：允许方法 M 显式标记 is_key_risk: false 或 is_routine: true，此时豁免
+        if m.get("is_key_risk") is False or m.get("is_routine") is True:
+            continue
+        if not (m.get("alternative_plan") or "").strip():
+            return False
+    return True
 
 
 def _entity_locators(cm: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -425,6 +428,8 @@ def _rule_locations(cm: dict[str, Any], rule_id: str) -> list[dict[str, Any]]:
                     bad_ids.add(f["id"])
     elif rule_id == "V-12":
         for m in cm.get("methodologies", []):
+            if m.get("is_key_risk") is False or m.get("is_routine") is True:
+                continue
             if not (m.get("alternative_plan") or "").strip() and m.get("id"):
                 bad_ids.add(m["id"])
 
