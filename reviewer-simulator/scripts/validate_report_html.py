@@ -85,5 +85,28 @@ def main():
     print(f'- verdict_class: {expected_class}')
     print(f'- final_recommendation: {final_recommendation}')
 
+    # 负面新颖性断言静态检测 (SEARCH_EVIDENCE_GATE / B11 软门禁提示，保持退出码为 0)
+    novelty_critique_re = re.compile(
+        r'(缺乏新颖性|没有新颖性|新颖性不足|欠缺新颖性|无新意|缺乏创新|已有类似工作|已有高度相似研究|已有非常相似|与已发表文献矛盾)',
+        re.IGNORECASE
+    )
+    evidence_re = re.compile(r'(PMID[:\s]*\d+|10\.\d{4,9}/|doi[:\s]*10\.|PubMed|Crossref|EuropePMC)', re.IGNORECASE)
+
+    clean_text = re.sub(r'<[^>]+>', ' ', html_no_code)
+    sep = chr(10) + '。;；'
+    sentences = [s.strip() for s in re.split('[' + sep + ']', clean_text)]
+    novelty_warnings = []
+    for s_strip in sentences:
+        if not s_strip:
+            continue
+        if novelty_critique_re.search(s_strip) and not evidence_re.search(s_strip):
+            novelty_warnings.append(s_strip[:80])
+
+    if novelty_warnings:
+        print('[WARNING] 静态检测到潜在负面新颖性断言但就近未匹配到文献检索依据(PMID/DOI/PubMed等)：')
+        for w in novelty_warnings[:5]:
+            print(f'  - {w}...')
+        print('  提示：凡属不新颖/已有相似研究/与文献矛盾类批评，须按 SEARCH_EVIDENCE_GATE 提供具名检索证据，否则应改写为中性举证要求。')
+
 if __name__ == '__main__':
     main()

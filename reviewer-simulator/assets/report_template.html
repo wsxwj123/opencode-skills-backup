@@ -362,6 +362,56 @@
             color: #2f4038;
         }
 
+        /* 抢救修复专区: Rescue Roadmap & Remedy Matrix */
+        .rescue-roadmap,
+        .remedy-matrix {
+            margin-top: 12px;
+            border: 1px solid #c9d6cf;
+            border-radius: var(--radius-s);
+            background: #f7faf8;
+            padding: var(--space-4);
+        }
+
+        .rescue-roadmap {
+            border-left: 3px solid #2d6a4f;
+        }
+
+        .remedy-matrix {
+            border-left: 3px solid #1b4332;
+        }
+
+        .rescue-roadmap strong,
+        .remedy-matrix strong {
+            display: block;
+            margin-bottom: 6px;
+            font-size: 0.82rem;
+            font-family: var(--font-display);
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #2d6a4f;
+        }
+
+        .remedy-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.86rem;
+            margin-top: 6px;
+        }
+
+        .remedy-table th,
+        .remedy-table td {
+            border: 1px solid var(--line);
+            padding: 6px 10px;
+            text-align: left;
+        }
+
+        .remedy-table th {
+            background: #edf3f0;
+            font-family: var(--font-display);
+            font-weight: 600;
+            color: var(--text-strong);
+        }
+
         .tech-report-item {
             margin-bottom: 10px;
             border-left: 3px solid #596962;
@@ -601,13 +651,23 @@
         <h2>七、必须解决的核心问题</h2>
         <p><em>以下问题均为关键缺陷，必须逐项响应并修正。</em></p>
         <ul class="critique-list">
-            <!-- 格式:
+            <!-- 格式 (含抢救修复专区 Rescue Roadmap / Remedy Matrix):
             <li>
-                <div class="critique-title">【问题X】问题标题</div>
-                <div class="critique-content"><strong>问题描述:</strong> 具体内容...</div>
-                <span class="evidence-anchor"><strong>证据锚点:</strong> 具体位置...</span>
-                <div class="root-cause"><strong>根源质询:</strong> 追问内容...</div>
-                <div class="response-strategy"><strong>作者应对方案:</strong> 改进方案...</div>
+                <div class=critique-title>【问题X】问题标题</div>
+                <div class=critique-content><strong>问题描述:</strong> 具体内容...</div>
+                <span class=evidence-anchor><strong>证据锚点:</strong> 具体位置...</span>
+                <div class=root-cause><strong>根源质询:</strong> 追问内容...</div>
+                <div class=response-strategy><strong>作者应对方案:</strong> 改进方案...</div>
+                <!-- 可选: 抢救修复路径 (Rescue Roadmap / Remedy Matrix) -->
+                <div class=rescue-roadmap>
+                    <strong>抢救路线图 (Rescue Roadmap):</strong>
+                    <div class=remedy-matrix>
+                        <table class=remedy-table>
+                            <thead><tr><th>缺陷层级</th><th>修复措施 (Remedy Matrix)</th><th>预期效果与工作量</th></tr></thead>
+                            <tbody><tr><td>核心实验漏洞</td><td>补齐关键对照或补充材料验证</td><td>排除致命瑕疵 (1-2周)</td></tr></tbody>
+                        </table>
+                    </div>
+                </div>
             </li> 
             -->
             {{CRITICAL_ISSUES_HTML}}
