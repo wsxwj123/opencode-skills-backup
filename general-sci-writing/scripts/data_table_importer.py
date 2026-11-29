@@ -415,7 +415,7 @@ def import_table_data(
         if state_mgr_script.exists():
             import subprocess
             cmd = [sys.executable, str(state_mgr_script), "add-figure", str(temp_json_path)]
-            res = subprocess.run(cmd, cwd=str(root_dir), capture_output=True, text=True)
+            res = subprocess.run(cmd, cwd=str(root_dir), capture_output=True, text=True, encoding="utf-8", errors="replace")
             if res.returncode == 0:
                 registered = True
             else:
