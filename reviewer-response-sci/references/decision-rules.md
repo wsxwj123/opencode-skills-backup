@@ -67,3 +67,41 @@
 - 禁止虚构：新增实验、未报告统计结果、不存在的图表与引用。
 - 禁止攻击性表达：avoid "the reviewer is wrong" 等对抗句式（见 C① 用"先认后限定"替代）。
 - 禁止空泛承诺：avoid "we will definitely prove" without evidence.
+
+## F. 过度补实验的代偿性抗辩决策树（Compensatory Evidence for Infeasible Experiments）
+当审稿人要求长周期动物实验（如新建基因敲除品系、长期造模）、不可及临床队列（如前瞻性多中心队列、罕见病扩样）或高昂组学补测（如全队列单细胞/空间转录组）时，不可仅以 "beyond the scope" 空泛回应。按以下**三级代偿证据**由强到弱优先生成抗辩与补强方案（所有分析结果必须基于用户实际提供或已核验的公开数据，严禁虚构；若用户尚未完成该分析，标注 `Not provided by user` 并给出可执行建议）：
+
+1. **第一级：公共数据库与计算代偿（In silico Validation）**
+   - 策略：依托 TCGA、GEO、UK Biobank 或领域独立公开队列，复现核心趋势、靶点表达相关性或预后方向，以独立外部证据支撑主结论的普适性。
+   - 推荐句式：`"While establishing a new prospective cohort is not feasible within the current revision timeframe, we evaluated this association in an independent public dataset (GEO/TCGA accession ...), which reproduced a consistent trend (Supplementary Figure X)."`
+   - 落点：将公开队列复现结果写入 Supplementary Results/Figures 并在正文对应处引用。
+
+2. **第二级：统计稳健性与效能代偿（Power Analysis & Sensitivity Analysis）**
+   - 策略：通过统计效能分析（Power Analysis）证明现有样本量已满足主要终点（primary endpoint）的检测效能；或补充敏感性分析（Sensitivity Analysis，如留一法、亚组剔除、替代统计模型、协变量调整），证明潜在边界条件不影响主结论稳健性。
+   - 推荐句式：`"We appreciate this concern regarding sample size. A statistical power calculation confirms that our current cohort (n = ...) provides >80% power at alpha = 0.05 to detect the primary effect size. We also added a sensitivity analysis in the Supplementary Methods confirming that the main conclusion remains robust."`
+   - 落点：将效能计算参数或敏感性分析写入 Methods / Supplementary Materials，并同步登记至 `modification_actions`。
+
+3. **第三级：伦理与方法学边界界定（Ethical & Methodological Scope Delimitation）**
+   - 策略：当拟增实验受限于 IRB/IACUC 伦理规范（如侵入性临床取样禁忌、动物 3R 原则）或已有生物学机制先验文献证明其超出本文研究范围时，清晰陈述客观边界，辅以先验文献衔接，并在 Discussion 中准确限定结论适用范围（Scope）。
+   - 推荐句式：`"Collecting additional longitudinal tissue biopsies is precluded by our approved IRB protocol and patient safety constraints. To avoid overstating generalizability, we have explicitly delimited the scope of our findings in the Discussion (the paragraph beginning '...') and cited prior mechanistic evidence [Author et al., Year]."`
+   - 落点：在 Discussion 的 Limitations 段落落实精准范围限定，并同步核查 Abstract 与 Conclusion 的结论强度是否匹配。
+
+> 决策顺序：优先检查能否提供第一级外部公开数据代偿；次选第二级统计效能或敏感性分析自证；前两级受客观条件限制时采用第三级伦理与方法学边界界定并收窄结论范围。三个层级可组合使用。
+
+## G. 审稿人误读（Misunderstanding）的证据先行应对范式
+当审稿人漏看原文已给出的数据、对照实验或统计说明时（通常对应 `Push back` 或 `Partial` 基调），采用**“温和指路 + 原文精准锚点 + 强化突出度修改”**三段式回应。既不无端揽责自贬（避免过度致歉），亦不生硬顶撞（禁用 `"The reviewer missed..."` / `"As clearly stated..."` 等指责性措辞）：
+
+1. **温和指路（Neutral Orientation）**：先肯定该要点对论证的重要性，以中性语气说明原文已呈现相关数据，并表明已进一步提升可读性。
+   - 推荐句式：`"We thank the reviewer for raising this point. These data are included in the current manuscript, and we have now highlighted them more explicitly for clarity."`
+2. **原文精准锚点（Precise Stable Anchor）**：使用稳定锚点（图表号 + 章节/小节 + 原文关键短语）直接定位已有证据，不写易随手改漂移的硬行号。
+   - 推荐句式：`"Specifically, the control comparison is shown in Figure 2B and described in the Results section (the paragraph beginning 'To evaluate baseline stability...'), where the measured difference was ... ."`
+3. **强化突出度修改（Visibility Enhancement）**：将审稿人漏看转化为提升表达清晰度的契机，补充低成本但可验证的突出度改进（如在正文首次提及处增加图表交叉引用、在图注显式列出关键指标、或补加小节标题），写入 `modification_actions` 与 `revised_excerpt_en`；若经判断确无需改文，按 A 节 `Push back` 规则填 `无`。
+   - 推荐句式：`"To make this finding easier to locate, we have added an explicit cross-reference to Figure 2B in the Methods and specified the key statistical values in the figure legend."`
+
+## H. 文献管理软件（EndNote / Zotero）引用编号兼容指引
+针对 Vancouver、Nature、IEEE 等按正文首次出现顺序动态编号的期刊，回复审稿意见并新增文献时须兼顾审稿核对与 Word 文献域代码（Field Codes）完整性：
+
+1. **回复信中的新增引文标注**：在 `response_en` 中提及新增文献时，优先采用 `[Author et al., Year, DOI:...]` 稳定标识，或同步标出对应 `citation_registry.json` 条目（例如 `[Smith et al., 2023, DOI:10.xxxx/xxxx; citation_registry Ref #43]`），确保全稿序号重排后审稿人与编辑仍可精准核对。必要时附注说明：`"Reference numbers in the revised manuscript will update sequentially upon final reference-manager formatting."`
+2. **内部登记与核验兼容**：`citation_registry.json` 仍按 `original_ref_count + 1` 顺延分配 `ref_number`，以维持 `citation_guard.py` 真实性核验与 `citation_ref_tracker.py` 编号连续性检查正常通过。
+3. **主稿落地防错提示（`manuscript_edit_plan.md`）**：凡涉及新增引用的修改条目，须在 `manuscript_edit_plan.md` 与对应 unit 的 `notes_support_zh` 中明确提示作者：**请在 Word 中通过 EndNote 或 Zotero 插件（Cite While You Write）插入该新增文献（附 DOI/PMID），由插件自动重排全稿正文与文末 References 序号；切勿在正文前部手工硬敲末尾编号（如 `[43]`），以免破坏动态域代码并引发顺序编号错位。**
+

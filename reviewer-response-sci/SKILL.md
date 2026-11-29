@@ -403,6 +403,8 @@ python3 scripts/run_pipeline.py \
 
 Re-Render 单独脚本：`render_from_atomic_json.py`（重渲）、`state_manager.py`（状态同步 `sync`/`show`/`set`/`init`；改 units 前后用 `snapshot`/`rollback` 建还原点与回滚）。
 
+Word 回复信导出脚本：`render_docx.py`（可选，由已定稿的 `units/*.json` 一键导出期刊级正式 Word 回复信 `Response_to_Reviewers.docx`，不影响 HTML 主交付物与 `manuscript_edit_plan.md`）：`python3 scripts/render_docx.py --project-root <project_root> --output-docx <project_root>/Response_to_Reviewers.docx`。
+
 ## References
 按需加载，不要全部预加载：
 - Atomic schema: `references/atomic-unit-schema.json`，单元 JSON 结构定义（原子化构建时参考）
