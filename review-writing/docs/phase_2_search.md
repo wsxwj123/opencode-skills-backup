@@ -114,3 +114,19 @@ python3 scripts/state_manager.py set-phase --phase 2
 **HALT 点（2 个）：** ① phase gate（无 state.json 或 phase < 1.7）；② Phase 2.5 去重前（展示总数/预估重复/覆盖节次，等明确 "Continue"）。
 **必跑门禁：** `citation_guard.py --write-back`（逐节，fail 即停）；`state_manager.py append-search-log`（可复现性台账）。
 
+### Phase 2.8: 顶刊核心机制概念图设计（Conceptual Schematic Pipeline）
+
+在 Phase 2 系统主检索（及 Phase 2.5 去重与全局 ID 分配）完成后、Phase 3 正式动笔前，基于已入库并核验的文献证据规划全篇综述的核心机制概念图，将设计方案落盘至 `figures/schematic_concept.md`，使后续各节正文撰写与核心图示保持叙事同源。
+
+1. **设计产物 (`figures/schematic_concept.md`) 必备内容：**
+   - **Figure 1 题名与图注草案**：给出符合目标顶刊风格的 Figure 1 暂定标题（Title）、核心信息（Key Message）及结构化图注草案（Draft Caption），关键机制断言须对应已核验文献。
+   - **三面板机制架构**：
+     - **Panel A（病理背景 / Pathological Context）**：疾病或生理微环境、致病诱因、细胞/组织层面的起始稳态失衡。
+     - **Panel B（核心通路机制 / Core Mechanistic Pathway）**：关键信号轴、分子级联、跨细胞互作及正负反馈调控节点（标注与各章节 `section_id` 的对应关系）。
+     - **Panel C（干预靶点 / Therapeutic Targets & Interventions）**：代表性靶向策略、候选药物/疗法作用位点、临床转化阶段与关键未解瓶颈。
+   - **BioRender / Illustrator 视觉布局蓝图**：明确画布比例（横向三联或上下因果流）、各面板分区与视觉动线、色盲安全配色方案、线条与箭头语义图例（激活 `→`、抑制 `┤`、转位虚线、临床证据分级标记）及字体层级规范。
+   - **英文构图 Prompt**：提供可直接用于学术插画草图构思或交接美工/BioRender 绘图的完整英文构图指令（含 Subject、Layout、Color Palette、Typography、Avoid 约束）。
+
+2. **用户确认门（⚠️ HALT before Phase 3）：**
+   - 写入 `figures/schematic_concept.md` 后，向用户展示 Figure 1 题名、三面板逻辑映射（Panel A/B/C ↔ 大纲章节）与视觉布局摘要，**暂停并等待用户明确确认或提出修订意见**；若需调整机制路径或靶点，同步更新 `figures/schematic_concept.md`。
+   - 确认通过后，同步将 Figure 1 登记口径对齐至 `figures/figure_index.md`（供 Phase 3 正文引用与 Phase 4 交叉引用核查使用），再进入 Phase 3 逐节撰写。

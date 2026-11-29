@@ -43,6 +43,10 @@ If pending_sections is empty → all sections complete; proceed to Phase 4.
    - **`keep` sections:** skip
    - If user explicitly requests Round 2 for any section → execute regardless of above criteria
    - Add new papers same way as Phase 2 (batch add + dedup).
+   - **即时增量检索微循环（Just-in-Time Delta Search）：** 撰写（Step 4）或引文核证（Step 3.5）中发现特定机制桥接、定量论据或矛盾仲裁缺乏文献支撑时，按单点关键词就地补搜，并严格走完「即搜即验即入库」流程：
+     1. 记台账：先执行 `state_manager.py append-search-log --section X.X --query "<DELTA_QUERY>" --database <db> --n-hits <N> --n-screened <M>`，保持检索可复现性记录连续；
+     2. 绑定入库：经相关性筛选并补全摘要后，将新增文献写入 `data/literature_index.json` 并把本节 `X.X` 写入其 `related_sections` 数组（Zotero 模式走 `zotero_manager.py --add-batch`，None/EndNote 模式走 `state_manager.py append-literature`）；
+     3. 即时核验写回：立刻执行 `python3 scripts/citation_guard.py --index data/literature_index.json --log data/citation_guard_report.json --write-back` 联网核验并写回 `verified` 与逐条 `checked_at`（严禁加 `--offline` 或省略 `--write-back`）；仅核验通过的条目可进入本节 `claim_evidence.json` 核证与正文引用。
 
 3. **Figure (MANDATORY): read then write.**
    a. **Read** `figures/figure_index.md` → find existing entries where `Section: [SectionID]`. If an entry exists, load its Caption and Key Message as writing context for Step 4.
