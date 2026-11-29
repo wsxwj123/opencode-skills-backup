@@ -24,10 +24,11 @@
 
 **`/upgrade-scripts` 升级脚本**：触发场景、备份/拷贝/验证流程见 `references/interaction-protocol.md`（`/upgrade-scripts` 节）。
 
-### Phase 1: 预审模式 (`/preview`)
+### Phase 1: 预审模式 (`/preview`，可选)
 **输入**：用户提供的摘要/实验描述/数据概述。
 **输出**：3000词可行性报告，包含：选题价值、数据充分性评估、拟发表期刊建议、关键风险点。
 **决策门**：用户阅读报告后确认继续，或调整研究设计再回到 Phase 0。
+**直通路径（Fast-Track）**：当用户已持有完整实验数据或现成图表/统计汇总表时，经用户确认可直接跳过本阶段的 3000 词可行性报告，由 Phase 0 直通 Phase 2/2.5（仍须先完成 Phase 1.9 体裁前置确认）。此类场景下可优先使用 `scripts/data_table_importer.py` 导入结构化统计汇总表，或先通过 `/figure` 整理图表事实后再确定 Storyline，避免先锁提纲后改图的倒挂。
 
 ### Phase 5: 统计方法选择助手 (`/stat-helper`)
 
@@ -285,16 +286,24 @@ python scripts/state_manager.py add-abbreviation <one.json>
 
 ### Phase 13: 审稿人模拟 / 退稿改进 (`/reviewer`)
 
-**13A. 内部审稿模拟（投稿前）**：
-**Storyline 阶段**：逻辑自检（假设→方法→结论链完整性）。
-**Final 阶段**：完整同行评审报告（新颖性/严谨性/影响力），标注需作者回应的 major/minor 问题；与项目根 `reviewer_concerns.json` 内的领域质疑库逐条比对，覆盖率不足则补写。输出 `reviewer_report.md`。
+**外部专业技能路由优先（Recommended Default）**：
+本技能侧重新稿撰写与管道内质控；正式审稿模拟与退稿/返修处理优先转交对应的专门技能，以获得完整核验与交付能力：
+- **投稿前正式模拟审稿** → 优先转交 `reviewer-simulator`（具备法医级证据锚定、真实文献新颖性核验与独立 HTML 审稿报告）。
+- **收到正式退稿/返修审稿意见，且需同步修改主稿并产出修订痕迹 docx** → 转交 `revise-sci`（产出逐条回复信、修订痕迹 docx 与内容哈希 Patch 修订记录）。
+- **收到正式退稿/返修审稿意见，仅需正式回复包与主稿修改计划（不直接修改主稿）** → 转交 `reviewer-response-sci`（产出 HTML 回复包与 `manuscript_edit_plan.md`）。
 
-**13B. 退稿/审稿意见改进（收到真实退稿信后）**：
-当用户提供真实退稿信 / 审稿人意见时触发：
+以下 **13A / 13B** 仅作为本管道内的**轻量内部兜底**（适用于快速逻辑自检，或未切换外部专门技能时的项目内临时处理）：
+
+**13A. 轻量内部审稿模拟（投稿前兜底）**：
+- **Storyline 阶段**：快速逻辑自检（假设→方法→结论链完整性）。
+- **Final 阶段**：对照项目根 `reviewer_concerns.json` 内的领域质疑库核查覆盖率，覆盖率不足则补写，输出轻量评审报告 `reviewer_report.md`（正式投稿前模拟审稿优先使用 `reviewer-simulator`）。
+
+**13B. 轻量内部退稿/审稿意见改进（收到真实退稿信后的项目内兜底）**：
+当用户在当前项目内提供真实退稿信/审稿人意见且未切换 `revise-sci` / `reviewer-response-sci` 时触发（仅生成内部 `reviews/response_letter.md`，不产出正式投稿回复包，亦不单独输出修订痕迹 docx）：
 1. **导入**：将退稿信原文存为 `reviews/decision_letter.md`，每条审稿意见原文逐条编号存为 `reviews/reviewer_X_concerns.md`（X = 审稿人编号）。
 2. **逐条 gap 分析**：每条意见映射到 ① 涉及的 section（数据/方法/讨论/逻辑）② 严重度（major/minor）③ 修改类型（补实验 / 重写 / 增引用 / 澄清）。结果存为 `reviews/revision_plan.json`，含字段 `{reviewer, concern_id, severity, action_type, target_section, status}`。
 3. **修改执行**：按 plan 逐条改原子化文件（走 §3 润色 workflow，不改合并稿）；每条改完 `status` 设 `addressed` 并写明改动出处（如 "Results 3.2 加入 Figure 2F 增补 n=10 重复实验"）。
-4. **Response letter 生成**：`reviews/response_letter.md`，对每条意见用结构化模板回复："Reviewer X comment N: <原文摘要>. **Response:** <说明修改/反驳/承认局限>. **Changes in manuscript:** <文件:行号或段落锚点>"。
+4. **内部 Response letter 生成**：`reviews/response_letter.md`，对每条意见用结构化模板回复："Reviewer X comment N: <原文摘要>. **Response:** <说明修改/反驳/承认局限>. **Changes in manuscript:** <文件:行号或段落锚点>"。
 5. **重投门禁**：`revision_plan.json` 所有 `status` 必须 `addressed` 或带书面理由的 `not_addressed`（如审稿人提议越界）才允许 `/merge` 重投稿。
 
 ### Phase 14: 导师批注循环 (`/mentor-review`)

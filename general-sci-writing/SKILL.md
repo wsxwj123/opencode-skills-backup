@@ -104,7 +104,7 @@ license: Proprietary
 > 下表每一行都是硬读取指令：进入该 Phase 前必须先 Read 指定文件的对应小节，不读不得执行。
 
 - **Phase 0 项目初始化 `/init`**：建目录、拷资源、初始化状态、环境预检、git → `references/workflow-writing.md` 的 Phase 0 节
-- **Phase 1 预审 `/preview`**：3000 词可行性报告 → `references/workflow-writing.md` 的 Phase 1 节
+- **Phase 1 预审 `/preview`（可选）**：3000 词可行性报告；已有完整数据/图表可经确认直通 Phase 2/2.5 → `references/workflow-writing.md` 的 Phase 1 节
 - **Phase 1.9 体裁前置确认**：研究论文/综述/学位论文分流 → `references/workflow-story.md` 的 Phase 1.9 节
 - **Phase 2 故事脉络 `/storyline`**：融合提纲、期刊适配、引用密度、title → `references/workflow-story.md` 的 Phase 2 节
 - **Phase 2.5 主图集规划 `/figure-plan`**：Figure 1–N 信息载荷与 main/SI → `references/workflow-story.md` 的 Phase 2.5 节
@@ -120,7 +120,7 @@ license: Proprietary
 - **Phase 10.5 合规门禁 `/compliance-check`**：七项合规 → `references/workflow-writing.md` 的 Phase 10.5 节 + `references/compliance-gate.md`
 - **Phase 11 投稿包 `/submission-pack`**：cover letter 等全套 → `references/workflow-writing.md` 的 Phase 11 节 + `references/submission-guide.md`
 - **Phase 12 Presubmission Inquiry**：仅 Nature/Cell/Science → `references/workflow-writing.md` 的 Phase 12 节
-- **Phase 13 审稿人模拟 `/reviewer`**：13A 模拟、13B 退稿改进 → `references/workflow-writing.md` 的 Phase 13 节
+- **Phase 13 审稿人模拟 `/reviewer`**：优先路由外部专业技能（`reviewer-simulator` / `revise-sci` / `reviewer-response-sci`），13A/13B 仅作轻量内部兜底 → `references/workflow-writing.md` 的 Phase 13 节
 - **Phase 14 导师批注 `/mentor-review`**：多轮批注循环 → `references/workflow-writing.md` 的 Phase 14 节
 - **Phase 15 版本控制 `/snapshot` `/rollback`**：快照与回滚 → `references/workflow-writing.md` 的 Phase 15 节
 - **Phase 16 合并导出 `/merge` `/export_bib`**：最终合并与 docx → `references/workflow-writing.md` 的 Phase 16 节
