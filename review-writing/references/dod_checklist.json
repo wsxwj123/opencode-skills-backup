@@ -222,12 +222,12 @@
     },
     "submission-pack-dod": {
       "title": "Phase 5 投稿包 DoD（落盘前委托独立子代理盲检）",
-      "applies_when": "Phase 5 生成投稿包后、向用户交付前；综述版细则见 references/submission_checklist.md",
+      "applies_when": "Phase 4 生成投稿包后、向用户交付前；综述版细则见 references/submission_and_review.md",
       "items": [
         {
           "id": "S1",
           "name": "强制件齐全",
-          "check": "Cover Letter + Title Page + CRediT (Author Contributions) + COI + Keywords 五件必须全部生成且非空（强制级，见 references/submission_checklist.md 强制/询问分级）",
+          "check": "Cover Letter + Title Page + CRediT (Author Contributions) + COI + Keywords 五件必须全部生成且非空（强制级，见 references/submission_and_review.md 强制/询问分级）",
           "script": "ls -la exports/cover_letter.md exports/title_page.md exports/author_contributions.md exports/coi_statement.md exports/keywords.md 2>&1"
         },
         {
@@ -249,7 +249,7 @@
         {
           "id": "S5",
           "name": "无占位符 / 无伪造",
-          "check": "投稿包所有文件无 {{VAR}} / TODO / 待填 残留；未提供的询问级信息（ORCID/致谢对象/suggested reviewers）按 submission_checklist 分级处理（询问用户或显式标 N/A），严禁伪造 reviewer 邮箱或编造单位",
+          "check": "投稿包所有文件无 {{VAR}} / TODO / 待填 残留；未提供的询问级信息（ORCID/致谢对象/suggested reviewers）按 references/submission_and_review.md 分级处理（询问用户或显式标 N/A），严禁伪造 reviewer 邮箱或编造单位",
           "script": "grep -rnE '\\{\\{|CITE_PENDING|【待AI|\\[TODO\\]|待填' exports/cover_letter.md exports/title_page.md exports/author_contributions.md exports/coi_statement.md exports/keywords.md || echo CLEAN"
         }
       ]
