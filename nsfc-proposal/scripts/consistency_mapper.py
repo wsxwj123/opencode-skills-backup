@@ -38,7 +38,7 @@ DEFAULT_MAP = {
 
 RULE_DOC = {
     "V-01": "每个SQ必须至少映射到一个H和一个KSQ",
-    "V-02": "H/O/RC/KSQ数量相等且映射完整",
+    "V-02": "H/O/RC/KSQ 拓扑覆盖完整（支持 1:N 映射，无孤立/悬空节点）",
     "V-03": "每个RC至少映射到一个M",
     "V-04": "每个RC关联annual_plan_year",
     "V-05": "每个IN追溯到RC和M",
@@ -48,7 +48,7 @@ RULE_DOC = {
     "V-09": "M的budget_trace可追溯到budget_table",
     "V-10": "无孤立条目",
     "V-11": "prior_work类F条目须有representative_works且supports_technique与对应M的key_technique有交集",
-    "V-12": "每个M须有非空alternative_plan（备选技术路线）",
+    "V-12": "核心/高风险方法 M 须有非空 alternative_plan（常规成熟技术 via is_routine=true 或内置关键词自动豁免；高风险 via is_key_risk=true 强制要求）",
 }
 
 # phase→应验规则集。依据 SKILL.md「V 规则分层说明」与 references/02_核心机制.md：
@@ -271,8 +271,28 @@ def _v02(cm: dict[str, Any]) -> bool:
     )
 
 
+def _rc_methods(rc: dict[str, Any], reverse_rc_to_m: dict[str, set[str]]) -> set[str]:
+    direct = _as_id_set(rc.get("mapped_to_method")) | _as_id_set(rc.get("mapped_to_m"))
+    rc_id = rc.get("id")
+    if isinstance(rc_id, str) and rc_id in reverse_rc_to_m:
+        return direct | reverse_rc_to_m[rc_id]
+    return direct
+
+
+def _reverse_rc_to_m(cm: dict[str, Any]) -> dict[str, set[str]]:
+    rev: dict[str, set[str]] = {}
+    for m in cm.get("methodologies", []):
+        mid = m.get("id")
+        if not mid:
+            continue
+        for rc_id in _as_id_set(m.get("mapped_from_rc")):
+            rev.setdefault(rc_id, set()).add(mid)
+    return rev
+
+
 def _v03(cm: dict[str, Any]) -> bool:
-    return all((rc.get("mapped_to_method") or []) for rc in cm.get("research_contents", []))
+    rev = _reverse_rc_to_m(cm)
+    return all(bool(_rc_methods(rc, rev)) for rc in cm.get("research_contents", []))
 
 
 def _v04(cm: dict[str, Any]) -> bool:
@@ -280,17 +300,20 @@ def _v04(cm: dict[str, Any]) -> bool:
 
 
 def _v05(cm: dict[str, Any]) -> bool:
-    return all(i.get("mapped_from_rc") and i.get("mapped_from_method") for i in cm.get("innovations", []))
+    return all(
+        bool(_as_id_set(i.get("mapped_from_rc")))
+        and bool(_as_id_set(i.get("mapped_from_method")) | _as_id_set(i.get("mapped_from_m")))
+        for i in cm.get("innovations", [])
+    )
 
 
 def _v06(cm: dict[str, Any]) -> bool:
     methods = _ids(cm.get("methodologies", []))
     if not methods:
         return True
-    covered = set()
+    covered: set[str] = set()
     for f in cm.get("feasibility_evidence", []):
-        for m in f.get("supports_method", []) or []:
-            covered.add(m)
+        covered.update(_as_id_set(f.get("supports_method")) | _as_id_set(f.get("supports_m")))
     return methods.issubset(covered)
 
 
@@ -359,8 +382,9 @@ def _v10(cm: dict[str, Any]) -> bool:
     if k_ids and not k_ids.issubset(covered_k):
         return False
 
+    rev = _reverse_rc_to_m(cm)
     for rc in cm.get("research_contents", []):
-        ms = rc.get("mapped_to_method", []) or []
+        ms = _rc_methods(rc, rev)
         if not ms:
             return False
         for mid in ms:
@@ -375,13 +399,13 @@ def _v10(cm: dict[str, Any]) -> bool:
         for rc in inn.get("mapped_from_rc", []) or []:
             if rc not in r_ids:
                 return False
-        for mid in inn.get("mapped_from_method", []) or []:
+        for mid in (_as_id_set(inn.get("mapped_from_method")) | _as_id_set(inn.get("mapped_from_m"))):
             if mid not in m_ids:
                 return False
 
     supported_methods = set()
     for f in cm.get("feasibility_evidence", []):
-        mids = f.get("supports_method", []) or []
+        mids = _as_id_set(f.get("supports_method")) | _as_id_set(f.get("supports_m"))
         if not mids:
             return False
         for mid in mids:
@@ -408,7 +432,7 @@ def _v11(cm: dict[str, Any]) -> bool:
         if not rws:
             return False
         # 检查至少一条 representative_work 的 supports_technique 与任一关联 M 的 key_technique 有字符串交集
-        supported_methods = f.get("supports_method", []) or []
+        supported_methods = _as_id_set(f.get("supports_method")) | _as_id_set(f.get("supports_m"))
         matched = False
         for rw in rws:
             rw_tech = rw.get("supports_technique", "") or ""
@@ -425,7 +449,7 @@ def _v11(cm: dict[str, Any]) -> bool:
 
 
 def _v12(cm: dict[str, Any]) -> bool:
-    """V-12: 每个M须有非空alternative_plan（备选技术路线）。"""
+    """V-12: 核心/高风险方法 M 须有非空 alternative_plan（常规成熟技术 via is_routine=true 或内置关键词自动豁免；高风险 via is_key_risk=true 强制要求）。"""
     for m in cm.get("methodologies", []):
         if _m_exempt_from_v12(m):
             continue
@@ -501,8 +525,9 @@ def _rule_locations(cm: dict[str, Any], rule_id: str) -> list[dict[str, Any]]:
         bad_ids.update(r_ids - covered_r)
         bad_ids.update(k_ids - covered_k)
     elif rule_id == "V-03":
+        rev = _reverse_rc_to_m(cm)
         for rc in cm.get("research_contents", []):
-            if not (rc.get("mapped_to_method") or []):
+            if not _rc_methods(rc, rev):
                 if rc.get("id"):
                     bad_ids.add(rc["id"])
     elif rule_id == "V-04":
@@ -511,13 +536,15 @@ def _rule_locations(cm: dict[str, Any], rule_id: str) -> list[dict[str, Any]]:
                 bad_ids.add(rc["id"])
     elif rule_id == "V-05":
         for inn in cm.get("innovations", []):
-            if (not inn.get("mapped_from_rc")) or (not inn.get("mapped_from_method")):
+            has_rc = bool(_as_id_set(inn.get("mapped_from_rc")))
+            has_m = bool(_as_id_set(inn.get("mapped_from_method")) | _as_id_set(inn.get("mapped_from_m")))
+            if (not has_rc) or (not has_m):
                 if inn.get("id"):
                     bad_ids.add(inn["id"])
     elif rule_id == "V-06":
         covered = set()
         for f in cm.get("feasibility_evidence", []):
-            covered.update(f.get("supports_method", []) or [])
+            covered.update(_as_id_set(f.get("supports_method")) | _as_id_set(f.get("supports_m")))
         for m in cm.get("methodologies", []):
             if m.get("id") and m["id"] not in covered:
                 bad_ids.add(m["id"])
@@ -716,6 +743,13 @@ def diff_maps(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--path", default="data/consistency_map.json")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -755,10 +789,19 @@ def main() -> int:
 
     args = parser.parse_args()
     path = Path(args.path)
-    cm = load_map(path)
+    try:
+        cm = load_map(path)
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        print(f"ERROR: 无法读取或解析一致性映射表 {path}: {exc}", file=sys.stderr)
+        return 2
 
     if args.cmd == "register":
-        register_entity(cm, args.entity_type, json.loads(args.payload_json), upsert=args.upsert)
+        try:
+            payload = json.loads(args.payload_json)
+        except json.JSONDecodeError as exc:
+            print(f"ERROR: payload_json 非合法 JSON: {exc}", file=sys.stderr)
+            return 2
+        register_entity(cm, args.entity_type, payload, upsert=args.upsert)
         save_map(path, cm)
         print(json.dumps({"ok": True}, ensure_ascii=False))
         return 0
@@ -776,7 +819,11 @@ def main() -> int:
         return 0
 
     if args.cmd == "validate":
-        unknown_keys = unknown_top_level_keys(path)
+        try:
+            unknown_keys = unknown_top_level_keys(path)
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+            print(f"ERROR: 无法读取或解析一致性映射表 {path}: {exc}", file=sys.stderr)
+            return 2
         if unknown_keys:
             print(
                 json.dumps(
@@ -828,7 +875,11 @@ def main() -> int:
         return 0
 
     if args.cmd == "diff":
-        other = load_map(Path(args.other))
+        try:
+            other = load_map(Path(args.other))
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+            print(f"ERROR: 无法读取或解析对比映射表 {args.other}: {exc}", file=sys.stderr)
+            return 2
         print(json.dumps(diff_maps(cm, other), ensure_ascii=False, indent=2))
         return 0
 
