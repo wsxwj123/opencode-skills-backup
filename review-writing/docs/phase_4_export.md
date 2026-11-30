@@ -10,7 +10,7 @@
 2. **原子重排 `[1..M]` 与引文终检**（Polish 索引空或 `citations_imported=false` 时跳过联网核验并在 `outline.md` 注明）：
    ```bash
    python3 scripts/state_manager.py count-citations --drafts-dir drafts --threshold 150
-   python3 scripts/citation_remapper.py --drafts-dir drafts --index data/literature_index.json --matrix data/literature_matrix.json --remap
+   python3 scripts/citation_remapper.py --drafts-dir drafts --index data/literature_index.json --matrix data/synthesis_matrix.json --remap
    python3 scripts/check_global_citation_sequence.py --drafts-dir drafts
    python3 scripts/validate_citations.py --live --live-used-only --fail-on-orphan --fail-on-live --fail-on-trace --retries 2
    python3 scripts/citation_guard.py --index data/literature_index.json --log data/citation_guard_report.json --write-back --manual-review data/manual_review_queue.json
