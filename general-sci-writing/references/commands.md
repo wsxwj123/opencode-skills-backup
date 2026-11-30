@@ -14,7 +14,7 @@
 | `/figure` | Stage 4 | 实验图符号化识图（中文确认 → 英文落 `figure_analysis/figure_{N}.md`）→ `add-figure` + `add-abbreviation` + `snapshot` |
 | `/rename-figure` | Stage 4 | `state_manager.py rename-figure --old "Figure 3" --new "Figure 5" --dry-run`（确认去 `--dry-run`） |
 | `/stat-helper` | Stage 4 | 统计检验决策树，结论经 `state_manager.py add-stat-method` 写入对应 panel |
-| `/write` | Stage 5 | `write-cycle` → `prewrite_gate.py` → `figure_analysis_gate.py` → `citation_claim_check.py` → 写作/关键节盲检 → `--finalize --refs-confirmed` |
+| `/write` | Stage 5 | `write-cycle` → `prewrite_gate.py` → `figure_analysis_gate.py` → `citation_claim_check.py` → 写作 → 关键节 `delegate_review.py` 盲检 / 非关键节 `python scripts/section_gate.py --root . --section <id> --file <md> --json` 确定性收口 → `--finalize --refs-confirmed` |
 | `/abstract` | Stage 5 | 全正文后写 `manuscripts/01_Abstract.md`（≤250 词，独立展开缩写，禁 `[n]`） |
 | `/check` | Stage 6 | 全稿质控（字数/引文/联网 `citation_guard`/`style_checker`/`proofread`/占位/缩写/跨节对账）+ 三静态锚单次核查 `python scripts/refute_verifier.py pack/verify --checklist .state/check/consistency_verify_checklist.json --gate consistency-verify --workdir .state/check --expect-refute` |
 | `/proofread` | Stage 6 | `python scripts/proofread.py --manuscript-dir manuscripts --report proofread_report.json --threshold 70` |
