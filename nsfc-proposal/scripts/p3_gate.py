@@ -26,6 +26,25 @@ from typing import Any
 
 PLACEHOLDERS = ("CITE_PENDING", "DATA_PENDING", "【待")
 REQUIRED_SUBSCRIPTS = ("consistency_mapper.py", "humanizer_zh.py", "word_counter.py")
+CORE_SUBSCRIPTS = ("humanizer_zh.py", "word_counter.py")
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+try:  # 与 prewrite_gate.py 同口径：老项目缺模块时按国自然最严口径收敛
+    import structure_profile as _structure_profile
+except ImportError:
+    _structure_profile = None
+
+
+def _v_rules_off(root: Path) -> bool:
+    """HRCK-V-RULES 是否已合法豁免（fail-safe 收紧为 False）。"""
+    if _structure_profile is None:
+        return False
+    try:
+        return bool(_structure_profile.v_rules_disabled(root))
+    except Exception:
+        return False
 
 
 class EnvError(Exception):
@@ -117,8 +136,8 @@ def _remove_stale_marker(marker_path: Path) -> bool:
 
 
 def _validate_environment(
-    root: Path, scope: str, min_words: int
-) -> tuple[Path, Path, dict[str, Path], Path | None]:
+    root: Path, scope: str, min_words: int, *, skip_consistency: bool = False
+) -> tuple[Path, Path | None, dict[str, Path], Path | None]:
     if scope not in ("P3_1", "all"):
         raise EnvError(f"--scope 非法：{scope!r}（仅允许 P3_1 或 all）")
     if min_words < 1:
@@ -130,17 +149,20 @@ def _validate_environment(
     if not sections_dir.exists() or not sections_dir.is_dir():
         raise EnvError(f"缺少 sections 目录：{sections_dir}")
 
-    cmap_path = root / "data" / "consistency_map.json"
-    if not cmap_path.exists() or not cmap_path.is_file():
-        raise EnvError(f"缺少一致性映射表：{cmap_path}")
-    try:
-        cmap_data = json.loads(cmap_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise EnvError(f"一致性映射表不可读或 JSON 损坏（{cmap_path}）：{exc}") from exc
-    if not isinstance(cmap_data, dict):
-        raise EnvError(f"一致性映射表顶层须为 JSON 对象：{cmap_path}")
+    cmap_path: Path | None = None
+    if not skip_consistency:
+        cmap_path = root / "data" / "consistency_map.json"
+        if not cmap_path.exists() or not cmap_path.is_file():
+            raise EnvError(f"缺少一致性映射表：{cmap_path}")
+        try:
+            cmap_data = json.loads(cmap_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise EnvError(f"一致性映射表不可读或 JSON 损坏（{cmap_path}）：{exc}") from exc
+        if not isinstance(cmap_data, dict):
+            raise EnvError(f"一致性映射表顶层须为 JSON 对象：{cmap_path}")
 
-    subscripts = {name: _resolve_subscript(name, root) for name in REQUIRED_SUBSCRIPTS}
+    needed = CORE_SUBSCRIPTS if skip_consistency else REQUIRED_SUBSCRIPTS
+    subscripts = {name: _resolve_subscript(name, root) for name in needed}
 
     p3_1_matches = sorted(
         p for p in sections_dir.glob("P3_1_*.md") if p.is_file()
@@ -154,8 +176,9 @@ def _validate_environment(
 
 
 def run_gate(root: Path, scope: str, min_words: int) -> tuple[int, dict[str, Any]]:
+    skip_consistency = _v_rules_off(root)
     sections_dir, cmap_path, subscripts, p3_1_path = _validate_environment(
-        root, scope, min_words
+        root, scope, min_words, skip_consistency=skip_consistency
     )
     marker_path = root / ".review_pass" / "P3_1.json"
 
@@ -198,29 +221,41 @@ def run_gate(root: Path, scope: str, min_words: int) -> tuple[int, dict[str, Any
         else:
             checks.append({"name": "p3_1_word_count", "ok": True, "rc": 0})
 
-    # Check 2: consistency_phase3
-    cm_proc = _run_py(
-        subscripts["consistency_mapper.py"],
-        ["--path", str(cmap_path), "validate", "--phase", "3"],
-    )
-    if cm_proc.returncode == 2:
-        raise EnvError(
-            f"consistency_mapper.py validate --phase 3 环境错误：{cm_proc.stderr.strip()}"
-        )
-    if cm_proc.returncode != 0:
+    # Check 2: consistency_phase3 (skipped when HRCK-V-RULES is disabled)
+    if skip_consistency:
         checks.append(
-            {"name": "consistency_phase3", "ok": False, "rc": cm_proc.returncode}
-        )
-        detail = (cm_proc.stderr or cm_proc.stdout or "").strip()[:300]
-        failures.append(
             {
-                "check": "consistency_phase3",
-                "code": "consistency_phase3_failed",
-                "message": f"consistency_mapper.py validate --phase 3 失败（rc={cm_proc.returncode}）：{detail}",
+                "name": "consistency_phase3",
+                "ok": True,
+                "rc": 0,
+                "skipped": True,
+                "reason": "v_rules_disabled",
             }
         )
     else:
-        checks.append({"name": "consistency_phase3", "ok": True, "rc": 0})
+        assert cmap_path is not None
+        cm_proc = _run_py(
+            subscripts["consistency_mapper.py"],
+            ["--path", str(cmap_path), "validate", "--phase", "3"],
+        )
+        if cm_proc.returncode == 2:
+            raise EnvError(
+                f"consistency_mapper.py validate --phase 3 环境错误：{cm_proc.stderr.strip()}"
+            )
+        if cm_proc.returncode != 0:
+            checks.append(
+                {"name": "consistency_phase3", "ok": False, "rc": cm_proc.returncode}
+            )
+            detail = (cm_proc.stderr or cm_proc.stdout or "").strip()[:300]
+            failures.append(
+                {
+                    "check": "consistency_phase3",
+                    "code": "consistency_phase3_failed",
+                    "message": f"consistency_mapper.py validate --phase 3 失败（rc={cm_proc.returncode}）：{detail}",
+                }
+            )
+        else:
+            checks.append({"name": "consistency_phase3", "ok": True, "rc": 0})
 
     # Target files for checks 3 & 4
     if scope == "P3_1":

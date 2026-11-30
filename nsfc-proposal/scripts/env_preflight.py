@@ -12,6 +12,8 @@
   python3 env_preflight.py [root] --cli esearch,blastn # 额外检 CLI（shutil.which）
   python3 env_preflight.py [root] --py pyzotero,docx   # 额外检 Python 模块（可导入）
 """
+from __future__ import annotations
+
 import sys as _sys
 try:  # Windows GBK 控制台/管道捕获下 emoji print 防 UnicodeEncodeError
     _sys.stdout.reconfigure(encoding="utf-8")
@@ -94,7 +96,7 @@ def main():
 
     # 强制门禁 hook 自动安装 + 心跳探测（共享，跨全部学术技能）。零手动步骤：
     # 未装→自动装(备份/校验/回滚)并提示重启一次;装了没心跳→环境不透传,提示人工盯防。
-    _install_gate_hook()
+    _install_gate_hook(root)
 
     for tool, h in missing:
         print(f"⚠️ 缺 {tool} — 安装: {h}")
@@ -105,7 +107,7 @@ def main():
     return 0
 
 
-def _install_gate_hook() -> None:
+def _install_gate_hook(root: Path | None = None) -> None:
     """安装/自检强制门禁 hook,并打印各绝对路径命令(免去 SKILL.md 相对路径的 cwd 依赖)。
 
     双轨路径(故意不同,勿"顺手统一"):
@@ -119,11 +121,12 @@ def _install_gate_hook() -> None:
     import subprocess as _sp
     try:
         here = Path(__file__).resolve().parent               # 本技能 scripts/,放 vendored 纯库副本
+        py_exe = sys.executable or "python3"
         installer = here / "install_gate_hook.py"            # vendored 副本(单技能分发也在)
         if not installer.is_file():
             installer = here.parents[1] / "_shared" / "install_gate_hook.py"  # 完整仓库回退
         if installer.is_file():
-            proc = _sp.run([sys.executable or "python", str(installer)],
+            proc = _sp.run([py_exe, str(installer)],
                            capture_output=True, text=True, timeout=30,
                            encoding="utf-8", errors="replace")
             line = (proc.stdout or "").strip().splitlines()[-1] if proc.stdout.strip() else ""
@@ -137,21 +140,30 @@ def _install_gate_hook() -> None:
             print("结构签字 confirm 仍可落盘但仅留痕、无物理强制。")
             print("修复:安装完整技能仓库(含 skills/_shared/)或手动补齐该目录。")
 
-        # 各命令一律指向本技能 scripts/ 的 vendored 副本,即使上面安装器缺失也照常可用。
+        # 打印 DoD 清单绝对路径（优先技能 references/，回落项目 <root>/references/）
+        dod_checklist = here.parent / "references" / "dod_checklist.json"
+        if not dod_checklist.is_file() and root is not None:
+            dod_checklist = root.resolve() / "references" / "dod_checklist.json"
+        if dod_checklist.is_file():
+            print(f"DOD_CHECKLIST={dod_checklist.resolve()}")
+        else:
+            print("⚠️ 缺少 references/dod_checklist.json,盲检清单绝对路径不可用;请检查技能安装目录")
+
+        # 各命令一律指向本技能 scripts/ 的 vendored 副本,使用 sys.executable 避免裸 `python ` 失效。
         signoff = here / "structure_signoff_gate.py"
         if signoff.is_file():
-            print(f'SIGNOFF_CMD: python "{signoff}" confirm --root <project_root> --note "<用户确认原话>"')
+            print(f'SIGNOFF_CMD: "{py_exe}" "{signoff}" confirm --root <project_root> --note "<用户确认原话>"')
         else:
             print("⚠️ 缺少 scripts/structure_signoff_gate.py(vendored 副本),对应功能不可用;跑 python3 _shared/sync_vendored.py --sync 或重新安装完整技能包")
         journal = here / "session_journal.py"
         if journal.is_file():
-            print(f'RESUME_CMD: python "{journal}" resume --root <project_root>')
-            print(f'JOURNAL_LOG_CMD: python "{journal}" log --root <project_root> --note "<用户临时要求原话>"')
+            print(f'RESUME_CMD: "{py_exe}" "{journal}" resume --root <project_root>')
+            print(f'JOURNAL_LOG_CMD: "{py_exe}" "{journal}" log --root <project_root> --note "<用户临时要求原话>"')
         else:
             print("⚠️ 缺少 scripts/session_journal.py(vendored 副本),对应功能不可用;跑 python3 _shared/sync_vendored.py --sync 或重新安装完整技能包")
         claimchk = here / "citation_claim_check.py"
         if claimchk.is_file():
-            print(f'CITATION_CHECK_CMD: python "{claimchk}" --root <project_root>')
+            print(f'CITATION_CHECK_CMD: "{py_exe}" "{claimchk}" --root <project_root>')
         else:
             print("⚠️ 缺少 scripts/citation_claim_check.py(vendored 副本),对应功能不可用;跑 python3 _shared/sync_vendored.py --sync 或重新安装完整技能包")
     except Exception:
