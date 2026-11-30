@@ -1084,6 +1084,38 @@ def build_email_unit(src: dict[str, str], email_text: str) -> dict[str, Any]:
     }
 
 
+_EMAIL_PLACEHOLDER_MARKERS = (
+    "[todo:",
+    "待ai",
+    "ai_fill_required",
+    "not provided by user",
+)
+_EMAIL_TODO_WORD_RE = re.compile(r"\btodo\b", re.IGNORECASE)
+
+
+def _is_authored_email_unit(payload: Any, incoming_email_sha: str) -> bool:
+    """Return True iff payload is a valid dict whose content.response_en has been
+    overwritten with an authored outgoing cover letter (non-empty, free of
+    placeholders, and whitespace-normalized SHA-256 differs from incoming email).
+    """
+    if not isinstance(payload, dict):
+        return False
+    content = payload.get("content")
+    if not isinstance(content, dict):
+        return False
+    resp_en = content.get("response_en")
+    if not isinstance(resp_en, str) or not resp_en.strip():
+        return False
+    low = resp_en.strip().lower()
+    if any(marker in low for marker in _EMAIL_PLACEHOLDER_MARKERS):
+        return False
+    if _EMAIL_TODO_WORD_RE.search(resp_en):
+        return False
+    if compute_incoming_email_sha256(resp_en) == incoming_email_sha:
+        return False
+    return True
+
+
 def write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1676,8 +1708,26 @@ def main() -> int:
             write_json(project_root / unit_json_relpath(u["unit_id"], "s"), u)
 
     units: list[dict[str, Any]] = []
-    email_unit = build_email_unit(src, email_text)
-    write_json(units_dir / "000_email.json", email_unit)
+    email_path = units_dir / "000_email.json"
+    preserved_email: dict[str, Any] | None = None
+    if email_path.is_file():
+        try:
+            existing_email = json.loads(email_path.read_text(encoding="utf-8"))
+        except Exception:
+            existing_email = None
+        if _is_authored_email_unit(existing_email, incoming_email_sha):
+            preserved_email = existing_email
+
+    if preserved_email is not None:
+        if preserved_email.get("unit_id") == "u-000-email" and preserved_email.get("section") == "email":
+            email_unit = preserved_email
+        else:
+            email_unit = build_email_unit(src, preserved_email["content"]["response_en"])
+            email_unit["content"] = {**email_unit["content"], **preserved_email["content"]}
+        print("REUSE (authored email): 000_email.json")
+    else:
+        email_unit = build_email_unit(src, email_text)
+        write_json(email_path, email_unit)
     units.append(email_unit)
 
     order = 1
