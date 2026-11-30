@@ -2,14 +2,71 @@
   "skill": "review-writing",
   "note": "DoD 自检清单机器可读真源。delegate_review.py pack/verify 读此文件；SKILL.md 散文与各 item 逐项对应。改清单先改这里。",
   "gates": {
+    "section-dod": {
+      "title": "Phase 3 每节盲检（节门禁通过后委托一个独立子代理执行 1 次）",
+      "applies_when": "Phase 3 每节的检查模式通过之后、签发之前执行 1 次。只查脚本查不了的内容项。pack 与 verify 都不传 --section。pack 传 --workdir .review_return/<节号>，返回文件落在该目录。待检文件为本节稿件、上一节稿件、outline.md、data/literature_index.json、data/synthesis_matrix.json，首节不带上一节稿件。",
+      "items": [
+        {
+          "id": "S1",
+          "name": "引用支持论点",
+          "check": "逐句核对带引用的论断。在 data/literature_index.json 与 data/synthesis_matrix.json 找到该编号文献的摘要或要点。文献内容不支持该句即判 fail，写出句子位置与编号。"
+        },
+        {
+          "id": "S2",
+          "name": "论断不超出证据",
+          "check": "找出语气强于证据的句子。相关性写成因果、单项研究写成共识、动物或体外结果写成临床结论，出现任一种即判 fail，写出句子位置。"
+        },
+        {
+          "id": "S3",
+          "name": "综合论证",
+          "check": "每段须围绕一个论点组织多篇文献。整段按研究逐篇陈述且没有比较或归纳即判 fail，写出段落位置。"
+        },
+        {
+          "id": "S4",
+          "name": "矛盾得到处理",
+          "check": "本节引用的文献结论相互冲突时，正文须说明分歧来源并给出判断。只并列两种结论即判 fail。本节文献没有冲突时判 na 并说明。"
+        },
+        {
+          "id": "S5",
+          "name": "与上一节一致",
+          "check": "对照待检文件里的上一节稿件。同一事实、数值或术语定义在本节与上一节说法相反即判 fail，写出两处位置。本节为首节时判 na。"
+        },
+        {
+          "id": "S6",
+          "name": "切合大纲主线",
+          "check": "对照 outline.md 里本节的研究问题与要点。出现大纲未安排的离题段落或缺少大纲列出的要点即判 fail。"
+        },
+        {
+          "id": "S7",
+          "name": "引用类型匹配",
+          "check": "机制或实验结论须引原始研究。疗效结论须引临床试验或 Meta 分析。预印本须标 [Preprint]。用综述替代原始研究支撑机制结论即判 fail。"
+        },
+        {
+          "id": "S8",
+          "name": "证据取舍无偏",
+          "check": "对照 data/synthesis_matrix.json 里归属本节的条目。只引支持性结果而回避已入库的相反或阴性结果即判 fail。论点集中依赖单一团队即判 fail。写出缺少哪类证据。"
+        },
+        {
+          "id": "S9",
+          "name": "方括号数字均为文献引用",
+          "check": "正文方括号内的数字只能是文献编号。年龄区间、剂量范围、置信区间等数值写进方括号即判 fail，写出位置。"
+        },
+        {
+          "id": "S10",
+          "name": "常识合理性",
+          "check": "单位量级、基本机制、前后数值出现明显错误时写出位置。本项只报告不阻断。",
+          "severity": "soft"
+        }
+      ]
+    },
     "manuscript-dod": {
-      "title": "Phase 4 全稿统一 DoD 盲检（编译后委托独立子代理执行 1 次）",
-      "applies_when": "Phase 4 全稿编译、缩写核查与 Metadata/COI 补齐之后、导出 .docx 之前执行 1 次（严禁传 --section）；R12/R13/R14 仅 Review type = systematic 时检查，其余类型标 na 并注明（此处刻意不用圈码字符，GBK 控制台编不出会让 pack 当场崩）",
+      "title": "Phase 4 全稿统一 DoD 盲检（编译后委托独立子代理执行 1 次，只查跨节与全稿级项）",
+      "applies_when": "Phase 4 全稿编译、缩写核查与 Metadata/COI 补齐之后、导出 .docx 之前执行 1 次（严禁传 --section）；只查跨节与全稿级项，单节内容项已由 section-dod 在每节写完后检查；R12/R13/R14 仅 Review type = systematic 时检查，其余类型标 na 并注明（此处刻意不用圈码字符，GBK 控制台编不出会让 pack 当场崩）",
       "items": [
         {
           "id": "R1",
           "name": "引文一一对应",
-          "check": "本节所有 [N] 均在 literature_index.json（或 Zotero gid 池）中有对应条目，无孤儿引用、无缺号",
+          "check": "全稿所有 [N] 均在 literature_index.json 有对应条目，无孤儿引用、无缺号。",
           "script": "python3 scripts/validate_citations.py --drafts-dir drafts --index-path data/literature_index.json --fail-on-orphan"
         },
         {
@@ -27,7 +84,7 @@
         {
           "id": "R3",
           "name": "符合 storyline / 主线",
-          "check": "本节内容对应 outline.md 中该节 RQ/PICO（或 PCC），无跑题、无与主线矛盾段落"
+          "check": "各节内容共同回答 outline.md 的研究问题。节与节之间没有相互矛盾的主线表述，没有跑题的节。"
         },
         {
           "id": "R4",
@@ -48,65 +105,50 @@
           "script": "python3 scripts/word_counter.py --file exports/Final_Review.md --language en"
         },
         {
-          "id": "R7",
-          "name": "综合非罗列",
-          "check": "段落为综合论证，无\"A did X, B did Y\"式逐篇列举"
-        },
-        {
-          "id": "R8",
-          "name": "矛盾仲裁",
-          "check": "若本节文献存在矛盾发现，已分析为何矛盾并给出立场或调和，不骑墙"
-        },
-        {
-          "id": "R9",
-          "name": "引用类型匹配",
-          "check": "机制/实验声明 → 原著（不得以综述代替）；疗效声明 → 临床试验；新兴声明 → 预印本（标 [Preprint]）"
-        },
-        {
           "id": "R10",
           "name": "检索日志已记录",
-          "check": "本节检索日志条目已写入 data/search_log.json（state_manager.py append-search-log 已执行）；子代理核验：python3 -c \"import json,pathlib; log=json.loads(pathlib.Path('data/search_log.json').read_text(encoding='utf-8')); print('entries:', len(log))\" 确认条目数非 0"
+          "check": "data/search_log.json 对每个已写小节都有检索记录或豁免记录（state_manager.py append-search-log 已执行）；子代理核验：python3 -c \"import json,pathlib; log=json.loads(pathlib.Path('data/search_log.json').read_text(encoding='utf-8')); print('entries:', len(log))\" 确认条目数非 0"
         },
         {
           "id": "R11",
           "name": "概念框架图一致",
-          "check": "本节引用了 figures/figure_index.md 中的框架图（Figure 0），内容与图的 Node Mapping 不冲突"
+          "check": "全稿引用了 figures/figure_index.md 中的框架图（Figure 0）。各节内容与图的 Node Mapping 不冲突。"
         },
         {
           "id": "R12",
           "name": "PRISMA 计数自洽",
-          "check": "[仅 systematic] 本节新筛文献已更新 PRISMA 计数（state_manager.py set-screening-counts），identified / deduplicated / screened / excluded / included 数字一致，排除原因表已补",
+          "check": "[仅 systematic] PRISMA 计数已按全部入选文献更新，identified、deduplicated、screened、excluded、included 数字一致，排除原因表已补。",
           "script": "python3 scripts/state_manager.py get-screening-counts"
         },
         {
           "id": "R13",
           "name": "RoB 已评级",
-          "check": "[仅 systematic] 本节涉及的 RCT 已做 RoB 2，观察性研究已做 ROBINS-I，逐研究 RoB 表已更新（见 references/systematic_review_methodology.md）"
+          "check": "[仅 systematic] 全稿涉及的 RCT 已做 RoB 2，观察性研究已做 ROBINS-I，逐研究 RoB 表完整。"
         },
         {
           "id": "R14",
           "name": "GRADE 已分级",
-          "check": "[仅 systematic，Phase 4 前完成即可] 若本节有临床结局声明，GRADE 分级（high/moderate/low/very low + 升降级因素）已登记"
+          "check": "[仅 systematic] 全稿的临床结局声明均已登记 GRADE 分级与升降级因素。"
         },
         {
           "id": "R15",
           "name": "结构完整性",
-          "check": "本节包含其文体/storyline 规定的全部结构组件，无缺段/空标题/未填骨架；综述各节符合规定结构（引言漏斗、主体主题段有论点-证据-小结、结论有展望）。子代理对照 outline.md 对应 section 逐组件核对"
+          "check": "全稿结构齐全。引言由宽到窄，主体各节有论点、证据、小结，结论含展望。没有空标题或未填的骨架。"
         },
         {
           "id": "R16",
           "name": "覆盖全面性",
-          "check": "盲检：本节对其主题的覆盖是否全面，有无明显遗漏该子领域的主流学派、关键机制或重要分支，是否过度偏重某一视角而忽略其它。覆盖明显失衡或漏掉公认重要内容=fail，指出缺失的具体方向为证。"
+          "check": "盲检。全稿对主题的覆盖有无遗漏主流学派、关键机制或重要分支，各节篇幅有无明显失衡。漏掉公认重要内容即判 fail，写出缺失方向。"
         },
         {
           "id": "R17",
           "name": "关键文献遗漏与引用偏倚",
-          "check": "盲检：本节论点所依赖的奠基性/里程碑/反方文献有无明显遗漏；是否存在只引支持性证据、回避矛盾或阴性结果、过度引用某团队的引用偏倚。发现关键遗漏或选择性引用=fail，指出缺哪类文献或偏在何处为证。"
+          "check": "盲检。全稿有无遗漏奠基性、里程碑或反方文献，有无跨节一致地回避阴性结果。发现即判 fail，写出缺哪类文献。"
         },
         {
           "id": "R18",
           "name": "论证 arc 连贯",
-          "check": "盲检：本节是否有清晰的论证主线（arc）——从问题到证据到判断层层推进，而非主题段落松散并列；各小节之间过渡是否服务于一个总体论点。论证散乱、无递进、读完不知作者立场=fail，指出断裂处为证。"
+          "check": "盲检。节与节之间的过渡是否服务于同一个总论点，有无跨节重复论述或前后矛盾。读完看不出作者立场即判 fail，写出断裂处。"
         },
         {
           "id": "R19",
@@ -134,7 +176,7 @@
         {
           "id": "R23",
           "name": "新颖性与贡献",
-          "check": "盲检：本节是否提出至少一个新框架/假说/分类/视角（而非仅复述既有综述），并有明确的 gap→contribution 陈述、说明本节相较既有工作推进了什么。只堆砌已有工作、无新贡献陈述=fail，指出缺失处为证。（原逐节自检 D1 轴并入此处，与 D2→R8 / D3→R7+R9 / D4→R18 / D5→R5 一起由本 gate 单次盲检承接，不再于写作循环 Step 6 重复委派。）"
+          "check": "盲检。全稿是否提出至少一个新框架、假说、分类或视角，并写明相对既有综述推进了什么。只复述已有工作即判 fail，写出缺失处。"
         },
         {
           "id": "R24",
