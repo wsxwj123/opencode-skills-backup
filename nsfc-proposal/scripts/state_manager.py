@@ -151,6 +151,7 @@ INIT_REFERENCES_FILES = (
     "anti_ai_prose_rules.md",
     "prep_subagent_prompt.md",
     "section_writer_prompt.md",
+    "headless_heading_prompt.md",
 )
 
 
@@ -197,6 +198,21 @@ def init_project(root: Path, force_shared: bool = False) -> None:
             src_ref = src_refs_dir / ref_name
             if src_ref.is_file():
                 shutil.copy2(src_ref, dst_refs_dir / ref_name)
+
+    # 同步拷贝样式模板 templates/reference.docx，避免新项目执行 merge-docx 时因缺失模板阻断。
+    src_tpl_dir = src_dir.parent / "templates"
+    dst_tpl_dir = root / "templates"
+    dst_tpl_dir.mkdir(parents=True, exist_ok=True)
+    src_ref_docx = src_tpl_dir / "reference.docx"
+    dst_ref_docx = dst_tpl_dir / "reference.docx"
+    if src_ref_docx.is_file() and src_ref_docx.resolve() != dst_ref_docx.resolve():
+        shutil.copy2(src_ref_docx, dst_ref_docx)
+
+    # 记录初始化来源技能目录，供项目内副本脚本（如 section_merger.py）在本地模板缺失时回退查找内置资产。
+    save_json(
+        root / ".state/skill_origin.json",
+        {"skill": "nsfc-proposal", "skill_dir": str(src_dir.parent.resolve())},
+    )
 
     save_json(root / "proposal_profile.json", DEFAULT_PROFILE)
     save_json(root / "data/literature_index.json", {"metadata": {"verification_status": "pending"}, "entries": []})

@@ -410,7 +410,7 @@
     },
     "p7-dod": {
       "title": "Phase 7 全文终稿收口盲检",
-      "applies_when": "output/申请书_合并.md merge 前",
+      "applies_when": "output/申请书_合并.md 已合并并落检查点后、导出正式 .docx（merge-docx）前",
       "items": [
         {
           "id": "N43",
