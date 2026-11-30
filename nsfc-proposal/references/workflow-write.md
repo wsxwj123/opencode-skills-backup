@@ -31,6 +31,8 @@
 4. `alternative_plan`：核心/高风险方法主路线失败的触发条件、替代技术路线与切换代价（V-12 实质来源，常规成熟技术可豁免）；
 5. `ethics`：涉人/动物/生物安全/人类遗传资源时写明批号或送审时间节点，不涉及填 `"N/A 不涉及"`。
 
+**初步 SQ/H 预登记**：国自然项目在结构签字落锁前，先将初步凝练的核心科学问题 `SQ-1` 与中心科学假说 `H-1` 登记入 `data/consistency_map.json`（满足 P1 开写前置门禁的非空一致性表要求，避免新项目在 Phase 1 触发空表阻断；Phase 1 正文落盘后再同步修订完善其精确表述）。非国自然项目（`funding_scheme: "other"`）豁免。
+
 **结构签字落锁**：用户明确确认「科学问题属性 + 章节结构 + 实验设计」后（且仅在此之后），运行 `SIGNOFF_CMD`（`python3 scripts/structure_signoff_gate.py confirm --root . --note "<确认原话>"`）落锁解锁 `sections/*.md` 写入。未落签字将被 PreToolUse 钩子拦截；严禁 AI 代跑 confirm。
 
 ---
@@ -45,10 +47,10 @@
      落盘唯一真源 `data/outline.json`（用户手改真源后可 `--from data/outline.json` 重跑 confirm；AI 不得代跑 confirm，此为纪律约束）。
    - **confirm 落盘之后**再派独立子代理做大纲级论点核证（`delegate_write.py pack-prep --section P1 --root .`）：有出入改草稿重跑 confirm 后再进入下文撰写立项依据。
 3. **撰写立项依据（备料 → 核证 → 盲写 → 翻号）**：
-   - 开写前跑 `python3 scripts/prewrite_gate.py --section P1 --root .` 与 `python3 scripts/state_manager.py --root . write-cycle --section P1 --token-budget 4000`。
+   - 开写前确认已在 `data/consistency_map.json` 预登记初步 `SQ-1` 与中心假说 `H-1`（国自然必填；非国自然 `funding_scheme: "other"` 豁免），再跑 `python3 scripts/prewrite_gate.py --section P1 --root .` 与 `python3 scripts/state_manager.py --root . write-cycle --section P1 --token-budget 4000`。
    - 备料子代理（`references/prep_subagent_prompt.md` + `.prep_task_P1.json`）起草 `.claim_evidence_draft_P1.json`；主会话取真实摘要核对承重句，写项目根 `claim_evidence.json`（顶层含 `outline_claim_set_hash` 与 `rows` 数组，行内 `section` 为 `"P1"`），跑 `CITATION_CHECK_CMD`（`citation_claim_check.py --root .`）并逐条确认新增承重句（`contradict`/`unknown`/未确认即 exit 2 硬拦）。
    - `delegate_write.py pack-write --section P1 --root .` → 撰写子代理（`references/section_writer_prompt.md`）盲写 `.write_return_P1.json`（正文引用只写 `[@key]`，不写裸数字）→ `verify-write` → `new_refs` 核验后 `citation_renumber.py merge-refs` → 落盘 `sections/P1_立项依据.md` → `citation_renumber.py renumber --root . --check` 通过后 `--in-place` 翻号 → `citation_validator.py matrix-check`。
-   - **科学假说落位与登记**：国自然项目科学假说写在 `P1_立项依据` 末段，Phase 1 在 `data/consistency_map.json` 登记 SQ 与 H 条目（`source_section` 写 `P1_立项依据`），不再将假说放在 P2。
+   - **科学假说落位与修订完善**：国自然项目科学假说写在 `P1_立项依据` 末段，Phase 1 正文落盘后同步修订完善 `data/consistency_map.json` 中预登记的 SQ 与 H 精确表述（`source_section` 写 `P1_立项依据`），不再将假说放在 P2。
    - 提醒用户随机抽验 3 篇文献的 PMID/DOI。
 4. **Phase 1 收口（独立盲检第 1/3 次）**：
    - 套用 `SKILL.md` 三步模板执行独立盲检：`<gate>`=`p1-dod`，`<files>`=`sections/P1_立项依据.md`，`<section>`=`P1`（存在 `data/dod_selection.json` 或 `structure_profile.json` 时先执行第 0 步 `dod_project.py` 投影）。
