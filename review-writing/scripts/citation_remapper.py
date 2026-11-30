@@ -112,20 +112,40 @@ def _atomic_write_text(path: Path, content: str) -> None:
                 pass
 
 
-def _emit_error(message: str, json_output: bool, error_type: str = "invalid_input") -> None:
+class RemapRefused(Exception):
+    """Raised when --remap refuses or fails. error_type and extra fields go to the JSON error object."""
+
+    def __init__(
+        self,
+        error_type: str,
+        message: str,
+        detail_lines: Optional[List[str]] = None,
+        **extra: Any,
+    ) -> None:
+        super().__init__(message)
+        self.error_type = error_type
+        self.detail_lines = detail_lines or []
+        self.extra = extra
+
+
+def _emit_error(
+    message: str,
+    json_output: bool,
+    error_type: str = "invalid_input",
+    extra: Optional[Dict[str, Any]] = None,
+    detail_lines: Optional[List[str]] = None,
+) -> None:
     if json_output:
-        print(
-            json.dumps(
-                {
-                    "status": "error",
-                    "error_type": error_type,
-                    "message": message,
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
+        payload: Dict[str, Any] = {
+            "status": "error",
+            "error_type": error_type,
+            "message": message,
+        }
+        payload.update(extra or {})
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
     print(f"[ERROR] {message}", file=sys.stderr)
+    for line in detail_lines or []:
+        print(line, file=sys.stderr)
 
 
 def _compress_citation_numbers(numbers: List[int]) -> str:
@@ -159,125 +179,227 @@ def _split_citation_items(body: str) -> List[str]:
     return [token.strip() for token in re.split(r"\s*[,;]\s*", body.strip()) if token.strip()]
 
 
-def _expand_citation_token(token: str) -> Optional[List[int]]:
-    if re.fullmatch(r"\d+", token):
-        return [int(token)]
-    m = re.fullmatch(r"(\d+)\s*[-–]\s*(\d+)", token)
-    if not m:
-        return None
-    start = int(m.group(1))
-    end = int(m.group(2))
-    step = 1 if start <= end else -1
-    return list(range(start, end + step, step))
+_BRACKET_GROUP_RE = re.compile(
+    r"\[((?:\s*\d+(?:\s*[-–]\s*\d+)?\s*)(?:[,;]\s*\d+(?:\s*[-–]\s*\d+)?\s*)*)\]"
+)
+# Heading and entry patterns follow consolidate_references.py, so both scripts see the same blocks.
+_REFERENCES_HEADING_RE = re.compile(r"^#{1,6}\s+references\s*$", re.IGNORECASE)
+_HEADING_RE = re.compile(r"^#{1,6}\s+\S")
+_REF_ENTRY_RE = re.compile(r"^(\s*(?:[-*]\s*)?)(?:\[(\d+)\]|(\d+)\.)(?=\s)")
+_LINE_RE = re.compile(r"[^\n]*\n|[^\n]+")
+
+# (kind, 1-based first line number, text). kind is "body" or "ref".
+Segment = Tuple[str, int, str]
 
 
-def remap_citation_brackets(
-    text: str,
-    old_to_new: Dict[int, int],
-    strict: bool = False,
-    unresolved: Optional[Set[int]] = None,
-) -> Tuple[str, int]:
-    """Remap numeric citation bracket contents e.g. [3] or [1,4-5]."""
-    if unresolved is None:
-        unresolved = set()
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
-    pattern = re.compile(
-        r"\[((?:\s*\d+(?:\s*[-–]\s*\d+)?\s*)(?:[,;]\s*\d+(?:\s*[-–]\s*\d+)?\s*)*)\]"
+
+def _unique_in_order(numbers: List[int]) -> List[int]:
+    return list(dict.fromkeys(numbers))
+
+
+def _parse_bracket_group(body: str) -> List[Tuple[int, int]]:
+    """Return one (start, end) pair per item of a bracket group. A single number gives start == end."""
+    pairs: List[Tuple[int, int]] = []
+    for token in _split_citation_items(body):
+        m = re.fullmatch(r"(\d+)(?:\s*[-–]\s*(\d+))?", token)
+        if m is None:
+            continue
+        start = int(m.group(1))
+        pairs.append((start, int(m.group(2)) if m.group(2) is not None else start))
+    return pairs
+
+
+def _split_body_and_refs(text: str) -> Tuple[List[Segment], bool]:
+    """Split a draft into body chunks and reference-block lines.
+
+    A block starts after a `References` heading and ends before the next heading. Heading lines
+    count as body. Consecutive body lines form one chunk, each block line is its own segment.
+    Joining every segment text in order gives back the input. The flag tells whether the draft
+    has a reference block.
+    """
+    segments: List[Segment] = []
+    has_block = False
+    in_refs = False
+    body_start = 0
+    body_lines: List[str] = []
+    for number, line in enumerate(_LINE_RE.findall(text), start=1):
+        bare = line.rstrip("\r\n")
+        if _REFERENCES_HEADING_RE.match(bare):
+            in_refs = True
+            has_block = True
+            is_ref_line = False
+        elif in_refs and _HEADING_RE.match(bare):
+            in_refs = False
+            is_ref_line = False
+        else:
+            is_ref_line = in_refs
+        if is_ref_line:
+            if body_lines:
+                segments.append(("body", body_start, "".join(body_lines)))
+                body_lines = []
+            segments.append(("ref", number, line))
+        else:
+            if not body_lines:
+                body_start = number
+            body_lines.append(line)
+    if body_lines:
+        segments.append(("body", body_start, "".join(body_lines)))
+    return segments, has_block
+
+
+def _registered_ids(entries: List[Any]) -> Tuple[Set[int], List[int]]:
+    """Return the integer global_id set of the index and the ids that appear more than once."""
+    counts = Counter(
+        entry["global_id"]
+        for entry in entries
+        if isinstance(entry, dict) and _is_int(entry.get("global_id"))
     )
+    return set(counts), sorted(gid for gid, count in counts.items() if count > 1)
+
+
+def _display_name(path: Path, drafts_dir: Optional[Path]) -> str:
+    """Path shown in reports. Files under --drafts-dir are shown relative to the project root."""
+    if drafts_dir is not None:
+        try:
+            return path.resolve().relative_to(drafts_dir.resolve().parent).as_posix()
+        except ValueError:
+            pass
+    return str(path)
+
+
+def _judge_bracket_group(
+    pairs: List[Tuple[int, int]],
+    registered: Set[int],
+    max_id: int,
+    listed: Optional[Set[int]],
+) -> Tuple[Optional[str], List[int]]:
+    """Return (None, expanded ids) for a valid citation group, else (reason, offending ids).
+
+    `listed` holds the entry numbers of the draft's reference block, or None without a block.
+    """
+    descending = [n for start, end in pairs if start > end for n in (start, end)]
+    if descending:
+        return "descending_range", _unique_in_order(descending)
+    expanded: List[int] = []
+    unregistered: List[int] = []
+    for start, end in pairs:
+        over_max = [n for n in (start, end) if n > max_id]
+        if over_max:
+            # Report the endpoint only. A range such as [1-100000] is never expanded.
+            unregistered.extend(over_max)
+            continue
+        for number in range(start, end + 1):
+            (expanded if number in registered else unregistered).append(number)
+    if unregistered:
+        return "unregistered", _unique_in_order(unregistered)
+    if listed is not None:
+        missing = [n for n in expanded if n not in listed]
+        if missing:
+            return "not_in_section_references", _unique_in_order(missing)
+    return None, expanded
+
+
+def _validate_brackets(
+    parsed: List[Tuple[Path, str, List[Segment], bool]],
+    registered: Set[int],
+    drafts_dir: Optional[Path],
+) -> Tuple[List[Dict[str, Any]], List[int], List[int]]:
+    """Check every body bracket and reference-entry number against the registered ids.
+
+    Returns the unresolved places, the cited ids in order of first appearance, and every body
+    mention in reading order.
+    """
+    max_id = max(registered)
+    unresolved: List[Dict[str, Any]] = []
+    first_appearance: List[int] = []
+    seen: Set[int] = set()
+    mentions: List[int] = []
+    for path, _, segments, has_block in parsed:
+        shown = _display_name(path, drafts_dir)
+        listed: Optional[Set[int]] = None
+        if has_block:
+            listed = set()
+            for kind, _, chunk in segments:
+                entry = _REF_ENTRY_RE.match(chunk.rstrip("\r\n")) if kind == "ref" else None
+                if entry is not None:
+                    listed.add(int(entry.group(2) or entry.group(3)))
+        for kind, start_line, chunk in segments:
+            if kind == "ref":
+                entry = _REF_ENTRY_RE.match(chunk.rstrip("\r\n"))
+                if entry is None:
+                    continue
+                number = int(entry.group(2) or entry.group(3))
+                if number not in registered:
+                    unresolved.append(
+                        {
+                            "file": shown,
+                            "line": start_line,
+                            "text": entry.group(0)[len(entry.group(1)):],
+                            "ids": [number],
+                            "reason": "unregistered",
+                        }
+                    )
+                continue
+            for match in _BRACKET_GROUP_RE.finditer(chunk):
+                reason, ids = _judge_bracket_group(
+                    _parse_bracket_group(match.group(1)), registered, max_id, listed
+                )
+                if reason is not None:
+                    unresolved.append(
+                        {
+                            "file": shown,
+                            "line": start_line + chunk.count("\n", 0, match.start()),
+                            "text": match.group(0),
+                            "ids": ids,
+                            "reason": reason,
+                        }
+                    )
+                    continue
+                mentions.extend(ids)
+                for number in ids:
+                    if number not in seen:
+                        seen.add(number)
+                        first_appearance.append(number)
+    return unresolved, first_appearance, mentions
+
+
+def _format_unresolved(item: Dict[str, Any]) -> str:
+    return f"{item['file']}:{item['line']}: {item['text']} ids={item['ids']} reason={item['reason']}"
+
+
+def _remap_body_chunk(chunk: str, mapping: Dict[int, int]) -> Tuple[str, int]:
+    """Renumber every bracket group of a validated body chunk, e.g. [3] or [1,4-5]."""
     changed = 0
 
     def repl(match: re.Match) -> str:
         nonlocal changed
-        body = match.group(1)
-        tokens = _split_citation_items(body)
-        nums: List[int] = []
-        for token in tokens:
-            expanded = _expand_citation_token(token)
-            if expanded is None:
-                return match.group(0)
-            nums.extend(expanded)
-
-        mapped: List[int] = []
-        for number in nums:
-            if number not in old_to_new:
-                unresolved.add(number)
-                if strict:
-                    return match.group(0)
-                mapped.append(number)
-            else:
-                mapped.append(old_to_new[number])
-
-        normalized = _compress_citation_numbers(mapped)
-        replacement = f"[{normalized}]"
+        numbers = [
+            mapping[n]
+            for start, end in _parse_bracket_group(match.group(1))
+            for n in range(start, end + 1)
+        ]
+        replacement = f"[{_compress_citation_numbers(numbers)}]"
         if replacement != match.group(0):
             changed += 1
         return replacement
 
-    return pattern.sub(repl, text), changed
+    return _BRACKET_GROUP_RE.sub(repl, chunk), changed
 
 
-def remap_reference_section(
-    text: str,
-    old_to_new: Dict[int, int],
-    strict: bool = False,
-    unresolved: Optional[Set[int]] = None,
-) -> Tuple[str, int]:
-    """Remap lines inside ## References blocks (e.g. '1. Authors...' or '- [1] Authors...')."""
-    if unresolved is None:
-        unresolved = set()
-
-    lines = text.splitlines(keepends=True)
-    in_refs = False
-    changed = 0
-    head_re = re.compile(r"^\s*#{1,6}\s+references\b", re.IGNORECASE)
-    next_head_re = re.compile(r"^\s*#{1,6}\s+")
-    ref_num_re = re.compile(r"^(\s*(?:[-*]\s*)?)(?:\[(\d+)\]|(\d+)([.)]))(\s+.*)$")
-
-    out: List[str] = []
-    for line in lines:
-        if head_re.match(line):
-            in_refs = True
-            out.append(line)
-            continue
-        if in_refs and next_head_re.match(line):
-            in_refs = False
-
-        if in_refs:
-            m = ref_num_re.match(line)
-            if m:
-                prefix = m.group(1)
-                bracket_num = m.group(2)
-                dot_num = m.group(3)
-                punct = m.group(4) or ""
-                rest = m.group(5)
-
-                old = int(bracket_num if bracket_num is not None else dot_num)
-                if old not in old_to_new:
-                    unresolved.add(old)
-                    if strict:
-                        out.append(line)
-                        continue
-                    new_num = old
-                else:
-                    new_num = old_to_new[old]
-
-                if new_num == old:
-                    out.append(line)
-                    continue
-
-                term = line[m.end():]
-                if bracket_num is not None:
-                    new_line = f"{prefix}[{new_num}]{rest}{term}"
-                else:
-                    new_line = f"{prefix}{new_num}{punct}{rest}{term}"
-
-                changed += 1
-                out.append(new_line)
-                continue
-
-        out.append(line)
-
-    return "".join(out), changed
+def _remap_reference_line(line: str, mapping: Dict[int, int]) -> Tuple[str, int]:
+    """Renumber the leading entry number of one reference-block line. The rest of the line stays."""
+    entry = _REF_ENTRY_RE.match(line.rstrip("\r\n"))
+    if entry is None:
+        return line, 0
+    old = int(entry.group(2) or entry.group(3))
+    new = mapping.get(old, old)
+    if new == old:
+        return line, 0
+    label = f"[{new}]" if entry.group(2) is not None else f"{new}."
+    return f"{entry.group(1)}{label}{line[entry.end():]}", 1
 
 
 def _read_markdown_texts(files: List[Path]) -> List[Tuple[Path, str]]:
@@ -453,29 +575,23 @@ def _extract_json_list_container(
 
 def remap_and_sync(
     files: List[Path],
-    index_path: Optional[Path] = None,
+    index_path: Optional[Path],
     matrix_path: Optional[Path] = None,
-    apply_changes: bool = False,
-    reorder_index: bool = True,
-) -> Dict[str, Any]:
-    """Two-phase atomic remap of citations across markdown, index, and matrix files.
+    drafts_dir: Optional[Path] = None,
+) -> Tuple[Dict[str, Any], List[int]]:
+    """Remap citations across drafts, index and matrix with one mapping.
 
-    Phase 1 reads and validates ALL target files in memory and builds pending writes.
-    Any missing/unreadable/corrupt file raises PreflightInputError BEFORE any write occurs.
-    Phase 2 writes only modified files atomically via same-directory temp file + os.replace().
+    Every input is read and validated in memory first. A missing or corrupt file raises
+    PreflightInputError and a rule violation raises RemapRefused, both before any write.
+    Each draft is split into body and reference blocks, and each part is mapped once.
+    Returns the report and the body citation mentions as they read after the remap.
     """
-    # Phase 1: Preflight read & validate every input file in memory
+    if index_path is None:
+        raise PreflightInputError("--remap requires --index.")
     loaded_md = _read_markdown_texts(files)
-    index_loaded: Optional[Tuple[str, Any, Optional[str], List[Any]]] = None
+    raw_idx, idx_data = _read_json_file(index_path, "index")
+    idx_key, idx_list = _extract_json_list_container(idx_data, ("papers",), "index", index_path)
     matrix_loaded: Optional[Tuple[str, Any, Optional[str], List[Any]]] = None
-
-    if index_path is not None:
-        raw_idx, idx_data = _read_json_file(index_path, "index")
-        idx_key, idx_list = _extract_json_list_container(
-            idx_data, ("papers",), "index", index_path
-        )
-        index_loaded = (raw_idx, idx_data, idx_key, idx_list)
-
     if matrix_path is not None:
         raw_mat, mat_data = _read_json_file(matrix_path, "matrix")
         mat_key, mat_list = _extract_json_list_container(
@@ -483,55 +599,85 @@ def remap_and_sync(
         )
         matrix_loaded = (raw_mat, mat_data, mat_key, mat_list)
 
-    all_mentions, first_appearance = _collect_citations_from_texts([t for _, t in loaded_md])
+    registered, duplicates = _registered_ids(idx_list)
+    if not registered:
+        raise RemapRefused(
+            "empty_index", f"Index {index_path} has no entry with an integer global_id."
+        )
+    if duplicates:
+        raise RemapRefused(
+            "duplicate_global_id",
+            f"Index {index_path} repeats global_id {duplicates}.",
+            duplicates=duplicates,
+        )
+
+    parsed = [(path, text, *_split_body_and_refs(text)) for path, text in loaded_md]
+    unresolved, first_appearance, mentions = _validate_brackets(parsed, registered, drafts_dir)
+    if unresolved:
+        raise RemapRefused(
+            "unresolved_bracket",
+            f"{len(unresolved)} bracket group(s) or reference entry number(s) do not match "
+            "registered citations. No file was changed.",
+            detail_lines=[_format_unresolved(item) for item in unresolved],
+            unresolved=unresolved,
+        )
+
     old_to_new: Dict[int, int] = {
         old_id: new_id for new_id, old_id in enumerate(first_appearance, start=1)
     }
 
     report: Dict[str, Any] = {
         "files_scanned": len(loaded_md),
-        "total_mentions": len(all_mentions),
+        "total_mentions": len(mentions),
         "unique_ids_count": len(first_appearance),
-        "mapping": {str(k): v for k, v in old_to_new.items()},
+        "mapping": {str(old_id): old_to_new[old_id] for old_id in first_appearance},
+        "files_without_reference_block": [
+            _display_name(path, drafts_dir) for path, _, _, has_block in parsed if not has_block
+        ],
         "remapped_files": 0,
         "remapped_brackets": 0,
         "remapped_ref_lines": 0,
         "index_updated": False,
         "matrix_updated": False,
     }
-
-    if not apply_changes or not old_to_new:
-        return report
+    new_mentions = [old_to_new[number] for number in mentions]
 
     pending_writes: List[Tuple[Path, str]] = []
 
-    # Prepare markdown transformations in memory
-    for path, text in loaded_md:
-        unresolved: Set[int] = set()
-        t1, c1 = remap_citation_brackets(text, old_to_new, strict=False, unresolved=unresolved)
-        t2, c2 = remap_reference_section(t1, old_to_new, strict=False, unresolved=unresolved)
-        if t2 != text:
-            pending_writes.append((path, t2))
+    # Prepare markdown transformations in memory. Body and reference lines are mapped once each.
+    for path, text, segments, _ in parsed:
+        pieces: List[str] = []
+        bracket_changes = 0
+        ref_line_changes = 0
+        for kind, _, chunk in segments:
+            if kind == "body":
+                new_chunk, count = _remap_body_chunk(chunk, old_to_new)
+                bracket_changes += count
+            else:
+                new_chunk, count = _remap_reference_line(chunk, old_to_new)
+                ref_line_changes += count
+            pieces.append(new_chunk)
+        new_text = "".join(pieces)
+        if new_text != text:
+            pending_writes.append((path, new_text))
             report["remapped_files"] += 1
-            report["remapped_brackets"] += c1
-            report["remapped_ref_lines"] += c2
+            report["remapped_brackets"] += bracket_changes
+            report["remapped_ref_lines"] += ref_line_changes
 
     # Prepare literature_index.json transformation in memory
-    if index_path is not None and index_loaded is not None:
-        raw_idx, idx_data, idx_key, idx_list = index_loaded
-        new_entries = _transform_index_entries(idx_list, first_appearance, old_to_new, reorder_index)
-        if new_entries != idx_list:
-            if idx_key is None:
-                out_obj: Any = new_entries
-            else:
-                out_obj = dict(idx_data)
-                out_obj[idx_key] = new_entries
-            new_raw = json.dumps(out_obj, indent=2, ensure_ascii=False)
-            if raw_idx.endswith("\n"):
-                new_raw += "\n"
-            if new_raw != raw_idx:
-                pending_writes.append((index_path, new_raw))
-                report["index_updated"] = True
+    new_entries = _transform_index_entries(idx_list, first_appearance, old_to_new, True)
+    if new_entries != idx_list:
+        if idx_key is None:
+            out_obj: Any = new_entries
+        else:
+            out_obj = dict(idx_data)
+            out_obj[idx_key] = new_entries
+        new_raw = json.dumps(out_obj, indent=2, ensure_ascii=False)
+        if raw_idx.endswith("\n"):
+            new_raw += "\n"
+        if new_raw != raw_idx:
+            pending_writes.append((index_path, new_raw))
+            report["index_updated"] = True
 
     # Prepare literature_matrix.json transformation in memory
     if matrix_path is not None and matrix_loaded is not None:
@@ -567,7 +713,7 @@ def remap_and_sync(
     for dest_path, new_content in pending_writes:
         _atomic_write_text(dest_path, new_content)
 
-    return report
+    return report, new_mentions
 
 
 def _resolve_target_files(args: argparse.Namespace) -> List[Path]:
@@ -691,15 +837,17 @@ def main() -> None:
 
     if args.remap:
         try:
-            remap_report = remap_and_sync(
+            remap_report, new_mentions = remap_and_sync(
                 target_files,
                 index_path=index_path,
                 matrix_path=matrix_path,
-                apply_changes=True,
+                drafts_dir=Path(args.drafts_dir) if args.drafts_dir is not None else None,
             )
-            new_mentions, _ = collect_citations_in_order(target_files)
         except PreflightInputError as exc:
             _emit_error(str(exc), args.json_output)
+            sys.exit(2)
+        except RemapRefused as exc:
+            _emit_error(str(exc), args.json_output, exc.error_type, exc.extra, exc.detail_lines)
             sys.exit(2)
 
         valid, seq_info = check_sequence(new_mentions, allow_subset=args.allow_subset)
