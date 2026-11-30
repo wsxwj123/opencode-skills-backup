@@ -52,9 +52,10 @@
    - `delegate_write.py pack-write --section P1 --root .` → 撰写子代理（`references/section_writer_prompt.md`）盲写 `.write_return_P1.json`（正文引用只写 `[@key]`，不写裸数字）→ `verify-write` → `new_refs` 核验后 `citation_renumber.py merge-refs` → 落盘 `sections/P1_立项依据.md` → `citation_renumber.py renumber --root . --check` 通过后 `--in-place` 翻号 → `citation_validator.py matrix-check`。
    - **科学假说落位与修订完善**：国自然项目科学假说写在 `P1_立项依据` 末段，Phase 1 正文落盘后同步修订完善 `data/consistency_map.json` 中预登记的 SQ 与 H 精确表述（`source_section` 写 `P1_立项依据`），不再将假说放在 P2。
    - 提醒用户随机抽验 3 篇文献的 PMID/DOI。
-4. **Phase 1 收口（独立盲检第 1/3 次）**：
+4. **Phase 1 收口（先落检查点，再独立盲检第 1/3 次）**：
+   - `sections/P1_立项依据.md` 落盘后先执行 `git_checkpoint.py commit . "[nsfc] P1 draft"` 打草稿检查点（消除独立盲检中 `N-GIT` 先检后交矛盾）。
    - 套用 `SKILL.md` 三步模板执行独立盲检：`<gate>`=`p1-dod`，`<files>`=`sections/P1_立项依据.md`，`<section>`=`P1`（存在 `data/dod_selection.json` 或 `structure_profile.json` 时先执行第 0 步 `dod_project.py` 投影）。
-   - `verify` exit 0 落盘 `.review_pass/P1.json` → `git_checkpoint.py commit . "[nsfc] P1 done"` → 同步状态并 **HALT 等用户确认**；连续修复 3 次仍不过提示回滚重来。
+   - `verify` exit 0 落盘 `.review_pass/P1.json`（盲检期间有改动再补交 `git_checkpoint.py commit . "[nsfc] P1 done"`）→ 同步状态并 **HALT 等用户确认**；连续修复 3 次仍不过提示回滚重来。
 
 ---
 
@@ -64,7 +65,7 @@
    - 运行 `python3 scripts/prewrite_gate.py --section P2 --root .`（缺 `.review_pass/P1.json` 硬拦）与 `state_manager.py --root . write-cycle --section P2 --token-budget 4000`。
    - 非国自然项目（`funding_scheme: "other"`）在 P2 开写前先出段落级计划草稿（每段含 `gist`/`conclusion`/`rc_id`），经用户确认后由用户授意 `outline_manager.py confirm` 写入 `data/outline.json`；国自然项目跳过此步。
    - P2–P7 无编号引文，主会话就地撰写、不派备料子代理；撰写 2.2 研究方案前须先 `Read data/experimental_design.json`。
-   - P2 写完后更新 `data/consistency_map.json`（登记 O/RC/KSQ/M/IN，校验 `consistency_mapper.py --path data/consistency_map.json validate --phase 2`；支持 H→O/RC/KSQ 1:N 拓扑覆盖），并生成 `sections/figure_prompts.md`（技术路线图须映射 ≥1 个 RC）。
+   - P2 写完后更新 `data/consistency_map.json`（登记 O/RC/KSQ/M/IN，校验 `consistency_mapper.py --path data/consistency_map.json validate --phase 2`；支持 H→O/RC/KSQ 1:N 拓扑覆盖），生成 `sections/figure_prompts.md`（技术路线图须映射 ≥1 个 RC），并先执行 `git_checkpoint.py commit . "[nsfc] P2 draft"` 打草稿检查点（消除独立盲检中 `N-GIT` 先检后交矛盾）。
 
 2. **🔴 P2 子结构真源（全技能格式细则唯一定义处）**：
    P2 按下列八块顺序组织，标题逐字照用（用户改过 `p2_sub_structure` 的以其为准）：
@@ -91,9 +92,9 @@
    - **🔴 分项与年度计划的冒号放行**：P2 与 P3 确认放行文件里的分项行与年度计划行，一行只认第一个全角冒号，不判 `explanatory_colon`，其后的冒号照报。放行行首只认四种形状，包括括号内 1 到 2 位半角数字或一到十汉字数字、圈数字 ① 到 ⑩、半角两级或三级编号如 1.3 或 2.3.1，以及年度计划固定格式日期区间后接空格或制表符。行首到第一个冒号之间的主题词或小标题限 1 到 30 字，且其间不得出现逗号、句号、分号、问号、叹号或半角冒号。该规则与中文括号编号列表例外共用 `--allow-cn-numbered` 开关，`scan-all` 与终检对文件名以 `P2` 开头的节及 `section_parts.json` 中经用户确认归属为 P2 或 P3 的小文件自动开启，文件名以 `P3` 开头的节不按文件名放行，单文件扫描需显式传 `--allow-cn-numbered`。
    - **旧结构项目的过渡口径**：已通过 `p2-dod` 的旧结构项目可沿旧结构续写；P1 已写完但 P2 未过 `p2-dod` 时，询问用户保留旧结构或迁到新结构。迁移者先在 `data/outline.json` 末段补「科学假说」并由用户重跑 confirm，补写 P1 末段并将 H 的 `source_section` 改为 `P1_立项依据`，重跑 `p1-dod` 再写 P2；选保留旧结构者按 `data/dod_selection.json` 关闭 N17、N52、N53 并留痕（N67 不关，以 P2 假说节为准）。
 
-3. **Phase 2 收口（独立盲检第 2/3 次）**：
-   - 委托独立盲检：`<gate>`=`p2-dod`，`<files>`=`sections/P2_研究内容.md sections/P1_立项依据.md proposal_profile.json`（存在 `structure_profile.json` 时一并传入，仅作对照），`<section>`=`P2`。
-   - `verify` exit 0 落盘 `.review_pass/P2.json` → `git_checkpoint.py commit` → 同步状态并 **HALT 等用户确认**。
+3. **Phase 2 收口（确认草稿检查点已落后执行独立盲检第 2/3 次）**：
+   - 确认上述 `git_checkpoint.py commit . "[nsfc] P2 draft"` 草稿检查点已落盘后，委托独立盲检：`<gate>`=`p2-dod`，`<files>`=`sections/P2_研究内容.md sections/P1_立项依据.md proposal_profile.json`（存在 `structure_profile.json` 时一并传入，仅作对照），`<section>`=`P2`。
+   - `verify` exit 0 落盘 `.review_pass/P2.json`（盲检期间有改动再补交 `git_checkpoint.py commit . "[nsfc] P2 done"`）→ 同步状态并 **HALT 等用户确认**。
 
 ---
 
@@ -150,6 +151,7 @@ P4/P5/P6 不派独立盲检子代理，均由确定性脚本核验后直呈用�
      python3 scripts/structure_outline.py --manuscript tmp/xref_corpus.md --project-root .
      ```
      将 `caption_found=false` 候选清单呈交用户人工裁决（不阻断 merge，不落 `sections/`）。
-2. **Phase 7 收口（独立盲检第 3/3 次，merge 前必跑）**：
+2. **Phase 7 收口（先合并 Markdown 与落检查点 → 独立盲检第 3/3 次 → 确认后导出 `.docx`）**：
+   - 先执行 `python3 scripts/section_merger.py merge --sections-dir sections --output output/申请书_合并.md --root .` 生成 `output/申请书_合并.md`，并执行 `git_checkpoint.py commit . "[nsfc] P7 pre-review"` 落检查点（供终审核查 `N51`/`N58`/`N69`/`N-GIT`）。
    - 套用 `SKILL.md` 三步模板执行终稿盲检：`<gate>`=`p7-dod`，`<files>`=`sections/P1_立项依据.md sections/P2_研究内容.md sections/P3_1_研究基础与可行性分析.md sections/P4_其他需要说明的情况.md sections/00_摘要_中文.md`（终审不传 `--section`/`--root`）。
-   - `verify` exit 0 后先把逐项结论（含软项 `soft_flags`）呈现给用户并 **HALT 等用户确认**；确认后执行 `section_merger.py merge`（必要时 `merge-docx`）产出 `output/申请书_合并.md` / `.docx` 并落最终检查点。
+   - `verify` exit 0 后将逐项结论（含软项 `soft_flags`）呈现给用户并 **HALT 等用户确认**；确认后执行 `python3 scripts/section_merger.py merge-docx --input output/申请书_合并.md --output output/申请书_合并.docx --root .` 导出正式 `.docx` 并补交最终检查点。
