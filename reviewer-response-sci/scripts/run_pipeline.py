@@ -128,13 +128,26 @@ def _save_checkpoint(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="One-shot pipeline: preflight + build + gates + report + html gate")
     parser.add_argument("--comments", required=True)
     parser.add_argument("--manuscript", required=True)
     parser.add_argument("--si", default="")
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--output-html", required=True)
+    parser.add_argument("--output-docx", default="", help="Optional formal Word response letter output path")
+    parser.add_argument("--internal-draft", action="store_true", help="Pass --internal-draft to render_docx when --output-docx is specified")
     parser.add_argument("--title", default="Reviewer Response Full Package")
     parser.add_argument("--require-links", action="store_true")
     parser.add_argument("--allow-placeholder", action="store_true", help="Allow placeholder revised text in strict gate")
@@ -215,6 +228,25 @@ def main() -> int:
         ("citation_ref_tracker", citation_tracker_cmd),
         ("state_sync", state_sync_cmd),
     ]
+
+    if args.output_docx:
+        render_docx_script = script_dir / "render_docx.py"
+        render_docx_cmd = [
+            sys.executable,
+            str(render_docx_script),
+            "--project-root",
+            args.project_root,
+            "--output-docx",
+            args.output_docx,
+            "--title",
+            args.title,
+        ]
+        if args.internal_draft:
+            render_docx_cmd.append("--internal-draft")
+        if args.allow_placeholder:
+            render_docx_cmd.append("--allow-undrafted-email")
+        ALWAYS_RUN_STEPS.add("render_docx")
+        steps.append(("render_docx", render_docx_cmd))
 
     tx_dir = project_root / "logs" / "transactions"
     ckpt_path = project_root / "logs" / "checkpoints" / "pipeline_checkpoint.json"

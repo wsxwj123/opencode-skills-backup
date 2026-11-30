@@ -4,103 +4,250 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
-from docx import Document
-from docx.enum.table import WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml import OxmlElement, parse_xml
-from docx.oxml.ns import nsdecls, qn
-from docx.shared import Inches, Pt, RGBColor
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
-from unit_glob import load_units
+from rebuttal_rules import configure_utf8_stdio, is_no_change_text  # noqa: E402
 
-
-def read_json(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+EMPTY_EMAIL_SHA256 = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+_PLACEHOLDER_MARKERS = ("待ai", "ai_fill_required", "not provided by user")
 
 
-def _set_cell_background(cell, color_hex: str) -> None:
-    shading_elm = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{color_hex}"/>')
-    cell._tc.get_or_add_tcPr().append(shading_elm)
+class RenderInputError(Exception):
+    """Raised on invalid project structure, corrupt JSON, missing dependency, or unwritable output."""
 
 
-def _set_cell_margins(cell, top=100, bottom=100, left=150, right=150) -> None:
-    tcPr = cell._tc.get_or_add_tcPr()
-    tcMar = parse_xml(
-        f'<w:tcMar {nsdecls("w")}>'
-        f'<w:top w:w="{top}" w:type="dxa"/>'
-        f'<w:bottom w:w="{bottom}" w:type="dxa"/>'
-        f'<w:left w:w="{left}" w:type="dxa"/>'
-        f'<w:right w:w="{right}" w:type="dxa"/>'
-        f'</w:tcMar>'
-    )
-    tcPr.append(tcMar)
+class UndraftedEmailError(Exception):
+    """Raised when units/000_email.json is empty, placeholder, or matches incoming editorial email."""
 
 
-def _set_cell_left_border(cell, color_hex: str, size: int = 24) -> None:
-    tcPr = cell._tc.get_or_add_tcPr()
-    borders = parse_xml(
-        f'<w:tcBorders {nsdecls("w")}>'
-        f'<w:top w:val="none"/>'
-        f'<w:left w:val="single" w:sz="{size}" w:space="0" w:color="{color_hex}"/>'
-        f'<w:bottom w:val="none"/>'
-        f'<w:right w:val="none"/>'
-        f'</w:tcBorders>'
-    )
-    tcPr.append(borders)
+def _read_json_dict(path: Path, label: str) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RenderInputError(f"Invalid JSON in {label} ({path}): {exc}") from exc
+    if not isinstance(data, dict):
+        raise RenderInputError(f"Invalid JSON in {label} ({path}): top-level must be object")
+    return data
 
 
-def _add_callout_box(doc: Document, text: str, title: str | None = None, bg_hex: str = "F8FAFC", border_hex: str = "3B82F6", italic: bool = False) -> None:
-    table = doc.add_table(rows=1, cols=1)
-    table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table.autofit = False
-    table.columns[0].width = Inches(6.5)
-
-    cell = table.cell(0, 0)
-    _set_cell_background(cell, bg_hex)
-    _set_cell_margins(cell, top=120, bottom=120, left=180, right=180)
-    _set_cell_left_border(cell, border_hex, size=24)
-
-    p = cell.paragraphs[0]
-    p.paragraph_format.space_before = Pt(2)
-    p.paragraph_format.space_after = Pt(2)
-    p.paragraph_format.line_spacing = 1.15
-
-    if title:
-        run_title = p.add_run(str(title) + chr(10))
-        run_title.bold = True
-        run_title.font.size = Pt(10)
-        run_title.font.name = "Arial"
-        run_title.font.color.rgb = RGBColor(0x1F, 0x29, 0x37)
-
-    run_text = p.add_run(text)
-    run_text.font.size = Pt(10)
-    run_text.font.name = "Arial"
-    run_text.italic = italic
-    run_text.font.color.rgb = RGBColor(0x37, 0x41, 0x51)
-
-    p_after = doc.add_paragraph()
-    p_after.paragraph_format.space_before = Pt(0)
-    p_after.paragraph_format.space_after = Pt(4)
+def _load_units_strict(units_dir: Path) -> list[dict[str, Any]]:
+    units: list[dict[str, Any]] = []
+    for p in sorted(units_dir.glob("*.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RenderInputError(f"Invalid JSON in unit {p}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise RenderInputError(f"Invalid JSON in unit {p}: top-level must be object")
+        if "unit_id" not in data:
+            sys.stderr.write(
+                f"[render_docx] skip non-unit json {p.name} "
+                f"(no 'unit_id'; not a reviewer-response unit)\n"
+            )
+            continue
+        units.append(data)
+    return units
 
 
-def build_response_docx(project_root: Path, output_docx: Path, title: str = "Response to Reviewers") -> Path:
+def _simplify_ws_sha256(text: str) -> str:
+    normalized = " ".join(text.split())
+    return "sha256:" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _is_placeholder_email(text: str) -> bool:
+    low = text.strip().lower()
+    if not low:
+        return True
+    return any(m in low for m in _PLACEHOLDER_MARKERS)
+
+
+def _resolve_incoming_email_sha256(state: dict[str, Any]) -> str | None:
+    """Resolve incoming_email_sha256 with legacy two-step fallback.
+
+    1. project_state.json["incoming_email_sha256"]
+    2. Legacy project: recompute from input_identity.comments.path if readable .docx
+    3. Unavailable: return None (caller emits warning and degrades to non-empty/non-placeholder check)
+    """
+    direct = state.get("incoming_email_sha256")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+
+    identity = state.get("input_identity")
+    if isinstance(identity, dict):
+        comments_rec = identity.get("comments")
+        if isinstance(comments_rec, dict) and isinstance(comments_rec.get("path"), str):
+            cpath = Path(comments_rec["path"])
+            if cpath.is_file():
+                try:
+                    from build_full_package import extract_incoming_email, read_docx
+
+                    raw_text = read_docx(cpath)
+                    incoming = extract_incoming_email(raw_text)
+                    return _simplify_ws_sha256(incoming)
+                except Exception:
+                    return None
+    return None
+
+
+def _validate_email_unit(email_unit: dict[str, Any], state: dict[str, Any]) -> None:
+    content = email_unit.get("content")
+    raw_resp = content.get("response_en") if isinstance(content, dict) else ""
+    resp_text = raw_resp.strip() if isinstance(raw_resp, str) else ""
+
+    if _is_placeholder_email(resp_text):
+        raise UndraftedEmailError(
+            "units/000_email.json is undrafted (content.response_en is empty or contains placeholder markers). "
+            "Overwrite 000_email.json with the author's outgoing cover letter, or pass --allow-undrafted-email."
+        )
+
+    incoming_sha = _resolve_incoming_email_sha256(state)
+    if incoming_sha is None:
+        sys.stderr.write(
+            "WARNING: incoming_email_sha256 unavailable (legacy project without readable source comments); "
+            "falling back to non-empty/non-placeholder check on 000_email.json.\n"
+        )
+        return
+
+    if incoming_sha != EMPTY_EMAIL_SHA256:
+        actual_sha = _simplify_ws_sha256(resp_text)
+        if actual_sha == incoming_sha:
+            raise UndraftedEmailError(
+                "units/000_email.json is undrafted (content.response_en still matches incoming editorial email). "
+                "Overwrite 000_email.json with the author's outgoing cover letter, or pass --allow-undrafted-email."
+            )
+
+
+def _import_docx():
+    try:
+        from docx import Document
+        from docx.enum.table import WD_TABLE_ALIGNMENT
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        from docx.shared import Inches, Pt, RGBColor
+    except ImportError as exc:
+        raise RenderInputError(
+            "Missing required dependency 'python-docx'. Install via: pip install python-docx"
+        ) from exc
+    return Document, WD_TABLE_ALIGNMENT, WD_ALIGN_PARAGRAPH, parse_xml, nsdecls, Inches, Pt, RGBColor
+
+
+def build_response_docx(
+    project_root: Path,
+    output_docx: Path,
+    title: str = "Response to Reviewers",
+    *,
+    internal_draft: bool = False,
+    allow_undrafted_email: bool = False,
+) -> Path:
+    if not project_root.exists() or not project_root.is_dir():
+        raise RenderInputError(f"Project root does not exist or is not a directory: {project_root}")
+
     units_dir = project_root / "units"
-    index_p = project_root / "index.json"
+    if not units_dir.exists() or not units_dir.is_dir():
+        raise RenderInputError(f"Missing units directory: {units_dir}")
 
-    units = load_units(units_dir)
+    if output_docx.exists() and output_docx.is_dir():
+        raise RenderInputError(f"Output docx path is an existing directory: {output_docx}")
+
+    state_p = project_root / "project_state.json"
+    state_data = _read_json_dict(state_p, "project_state.json") if state_p.exists() else {}
+
+    index_p = project_root / "index.json"
+    index_data = _read_json_dict(index_p, "index.json") if index_p.exists() else {}
+
+    units = _load_units_strict(units_dir)
     unit_map = {u.get("unit_id", ""): u for u in units}
 
-    index_data = read_json(index_p) if index_p.exists() else {}
+    email_unit = unit_map.get("u-000-email")
+    if email_unit is None:
+        email_unit = next((u for u in units if u.get("section") == "email"), None)
+
+    if email_unit is not None and not allow_undrafted_email:
+        _validate_email_unit(email_unit, state_data)
+
+    Document, WD_TABLE_ALIGNMENT, WD_ALIGN_PARAGRAPH, parse_xml, nsdecls, Inches, Pt, RGBColor = _import_docx()
+
+    def _set_cell_background(cell, color_hex: str) -> None:
+        shading_elm = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{color_hex}"/>')
+        cell._tc.get_or_add_tcPr().append(shading_elm)
+
+    def _set_cell_margins(cell, top=100, bottom=100, left=150, right=150) -> None:
+        tcPr = cell._tc.get_or_add_tcPr()
+        tcMar = parse_xml(
+            f'<w:tcMar {nsdecls("w")}>'
+            f'<w:top w:w="{top}" w:type="dxa"/>'
+            f'<w:bottom w:w="{bottom}" w:type="dxa"/>'
+            f'<w:left w:w="{left}" w:type="dxa"/>'
+            f'<w:right w:w="{right}" w:type="dxa"/>'
+            f'</w:tcMar>'
+        )
+        tcPr.append(tcMar)
+
+    def _set_cell_left_border(cell, color_hex: str, size: int = 24) -> None:
+        tcPr = cell._tc.get_or_add_tcPr()
+        borders = parse_xml(
+            f'<w:tcBorders {nsdecls("w")}>'
+            f'<w:top w:val="none"/>'
+            f'<w:left w:val="single" w:sz="{size}" w:space="0" w:color="{color_hex}"/>'
+            f'<w:bottom w:val="none"/>'
+            f'<w:right w:val="none"/>'
+            f'</w:tcBorders>'
+        )
+        tcPr.append(borders)
+
+    def _add_callout_box(
+        doc_obj,
+        text: str,
+        box_title: str | None = None,
+        bg_hex: str = "F8FAFC",
+        border_hex: str = "3B82F6",
+        italic: bool = False,
+    ) -> None:
+        table = doc_obj.add_table(rows=1, cols=1)
+        table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        table.autofit = False
+        table.columns[0].width = Inches(6.5)
+
+        cell = table.cell(0, 0)
+        _set_cell_background(cell, bg_hex)
+        _set_cell_margins(cell, top=120, bottom=120, left=180, right=180)
+        _set_cell_left_border(cell, border_hex, size=24)
+
+        p = cell.paragraphs[0]
+        p.paragraph_format.space_before = Pt(2)
+        p.paragraph_format.space_after = Pt(2)
+        p.paragraph_format.line_spacing = 1.15
+
+        if box_title:
+            run_title = p.add_run(str(box_title) + "\n")
+            run_title.bold = True
+            run_title.font.size = Pt(10)
+            run_title.font.name = "Arial"
+            run_title.font.color.rgb = RGBColor(0x1F, 0x29, 0x37)
+
+        run_text = p.add_run(text)
+        run_text.font.size = Pt(10)
+        run_text.font.name = "Arial"
+        run_text.italic = italic
+        run_text.font.color.rgb = RGBColor(0x37, 0x41, 0x51)
+
+        p_after = doc_obj.add_paragraph()
+        p_after.paragraph_format.space_before = Pt(0)
+        p_after.paragraph_format.space_after = Pt(4)
 
     doc = Document()
 
     # Set margins to standard 1 inch
-    sections = doc.sections
-    for section in sections:
+    for section in doc.sections:
         section.top_margin = Inches(1.0)
         section.bottom_margin = Inches(1.0)
         section.left_margin = Inches(1.0)
@@ -118,7 +265,6 @@ def build_response_docx(project_root: Path, output_docx: Path, title: str = "Res
     run_title.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
 
     # Email / Overview section if present
-    email_unit = unit_map.get("u-000-email")
     if email_unit:
         h_email = doc.add_heading(level=1)
         h_email.paragraph_format.space_before = Pt(12)
@@ -130,7 +276,10 @@ def build_response_docx(project_root: Path, output_docx: Path, title: str = "Res
         r_email.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
 
         email_content = email_unit.get("content", {})
-        email_text = email_content.get("response_en", "").strip()
+        if not isinstance(email_content, dict):
+            email_content = {}
+        raw_email_text = email_content.get("response_en", "")
+        email_text = raw_email_text.strip() if isinstance(raw_email_text, str) else ""
         if email_text:
             p_em = doc.add_paragraph()
             p_em.paragraph_format.space_before = Pt(4)
@@ -141,28 +290,39 @@ def build_response_docx(project_root: Path, output_docx: Path, title: str = "Res
             r.font.size = Pt(10.5)
 
     # Traverse reviewers and comments
-    reviewers = index_data.get("toc", {}).get("reviewers", [])
-    if not reviewers:
-        # Fallback if no toc in index.json: sort comment units
+    toc_obj = index_data.get("toc")
+    reviewers = toc_obj.get("reviewers", []) if isinstance(toc_obj, dict) else []
+    if not isinstance(reviewers, list) or not reviewers:
         comment_units = [u for u in units if u.get("section") != "email"]
         comment_units.sort(key=lambda u: (u.get("order", 0), str(u.get("unit_id", ""))))
-        reviewers = [{"label": "Comments", "sections": [{"label": "All", "items": [{"unit_id": u["unit_id"]} for u in comment_units]}]}]
+        reviewers = [
+            {
+                "label": "Comments",
+                "sections": [
+                    {"label": "All", "items": [{"unit_id": u["unit_id"]} for u in comment_units]}
+                ],
+            }
+        ]
 
     for rev_idx, rev_node in enumerate(reviewers):
-        rev_label = rev_node.get("label", f"Reviewer #{rev_idx+1}")
+        if not isinstance(rev_node, dict):
+            continue
+        rev_label = rev_node.get("label", f"Reviewer #{rev_idx + 1}")
         doc.add_page_break()
 
         h_rev = doc.add_heading(level=1)
         h_rev.paragraph_format.space_before = Pt(12)
         h_rev.paragraph_format.space_after = Pt(8)
-        r_rev = h_rev.add_run(rev_label)
+        r_rev = h_rev.add_run(str(rev_label))
         r_rev.font.name = "Arial"
         r_rev.font.size = Pt(16)
         r_rev.bold = True
         r_rev.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
 
-        for sec_node in rev_node.get("sections", []):
-            sec_label = sec_node.get("label", "")
+        for sec_node in rev_node.get("sections", []) if isinstance(rev_node.get("sections"), list) else []:
+            if not isinstance(sec_node, dict):
+                continue
+            sec_label = str(sec_node.get("label", ""))
             if sec_label and sec_label.lower() not in {"all", "default"}:
                 h_sec = doc.add_heading(level=2)
                 h_sec.paragraph_format.space_before = Pt(10)
@@ -173,16 +333,21 @@ def build_response_docx(project_root: Path, output_docx: Path, title: str = "Res
                 r_sec.bold = True
                 r_sec.font.color.rgb = RGBColor(0x1F, 0x29, 0x37)
 
-            for item in sec_node.get("items", []):
+            for item in sec_node.get("items", []) if isinstance(sec_node.get("items"), list) else []:
+                if not isinstance(item, dict):
+                    continue
                 uid = item.get("unit_id")
                 unit = unit_map.get(uid)
                 if not unit or unit.get("section") == "email":
                     continue
 
                 content = unit.get("content", {})
+                if not isinstance(content, dict):
+                    content = {}
                 c_num = unit.get("comment_number", "")
                 c_title = unit.get("title", f"Comment {c_num}")
-                strategy = content.get("strategy", "").strip()
+                raw_strat = content.get("strategy", "")
+                strategy = raw_strat.strip() if isinstance(raw_strat, str) else ""
 
                 # Heading for Comment
                 h_c = doc.add_heading(level=3)
@@ -194,7 +359,8 @@ def build_response_docx(project_root: Path, output_docx: Path, title: str = "Res
                 r_c.bold = True
                 r_c.font.color.rgb = RGBColor(0x11, 0x18, 0x27)
 
-                if strategy:
+                # Hide internal strategy tags by default; only show with --internal-draft
+                if internal_draft and strategy:
                     r_strat = h_c.add_run(f"  [{strategy}]")
                     r_strat.font.name = "Arial"
                     r_strat.font.size = Pt(9.5)
@@ -207,18 +373,20 @@ def build_response_docx(project_root: Path, output_docx: Path, title: str = "Res
                         r_strat.font.color.rgb = RGBColor(0x16, 0xA3, 0x4A)
 
                 # 1. Reviewer Comment Box
-                c_en = content.get("reviewer_comment_en", "").strip()
+                raw_c_en = content.get("reviewer_comment_en", "")
+                c_en = raw_c_en.strip() if isinstance(raw_c_en, str) else ""
                 _add_callout_box(
                     doc,
                     c_en,
-                    title="Reviewer Comment:",
+                    box_title="Reviewer Comment:",
                     bg_hex="F9FAFB",
                     border_hex="9CA3AF",
                     italic=True,
                 )
 
                 # 2. Response to Reviewer
-                resp_en = content.get("response_en", "").strip()
+                raw_resp_en = content.get("response_en", "")
+                resp_en = raw_resp_en.strip() if isinstance(raw_resp_en, str) else ""
                 p_resp_label = doc.add_paragraph()
                 p_resp_label.paragraph_format.space_before = Pt(4)
                 p_resp_label.paragraph_format.space_after = Pt(2)
@@ -237,18 +405,18 @@ def build_response_docx(project_root: Path, output_docx: Path, title: str = "Res
                 r_rt.font.size = Pt(10)
 
                 # 3. Revised Excerpt / Changes in Manuscript
-                revised_en = content.get("revised_excerpt_en", "").strip()
-                no_change_words = {"无", "none", "n/a", "no change", "not applicable", "无需修改", "无修改"}
-                is_no_change = revised_en.lower() in no_change_words
+                raw_rev_en = content.get("revised_excerpt_en", "")
+                revised_en = raw_rev_en.strip() if isinstance(raw_rev_en, str) else ""
+                is_no_change = is_no_change_text(revised_en)
 
                 if not is_no_change and revised_en:
                     loc = content.get("atomic_location", {})
-                    m_uid = loc.get("manuscript_unit_id", "")
-                    loc_suffix = f" (Location: {m_uid})" if m_uid and m_uid != "none" else ""
+                    m_uid = loc.get("manuscript_unit_id", "") if isinstance(loc, dict) else ""
+                    loc_suffix = f" (Location: {m_uid})" if m_uid and str(m_uid).lower() != "none" else ""
                     _add_callout_box(
                         doc,
                         revised_en,
-                        title=f"Changes in Manuscript{loc_suffix}:",
+                        box_title=f"Changes in Manuscript{loc_suffix}:",
                         bg_hex="EFF6FF",
                         border_hex="2563EB",
                         italic=False,
@@ -269,10 +437,10 @@ def build_response_docx(project_root: Path, output_docx: Path, title: str = "Res
 
                 # 4. Evidence Table/Text if present
                 ev = content.get("evidence", {})
-                ev_table = ev.get("table", {})
-                cols = ev_table.get("columns", [])
-                rows = ev_table.get("rows", [])
-                if cols and rows:
+                ev_table = ev.get("table", {}) if isinstance(ev, dict) else {}
+                cols = ev_table.get("columns", []) if isinstance(ev_table, dict) else []
+                rows = ev_table.get("rows", []) if isinstance(ev_table, dict) else []
+                if isinstance(cols, list) and isinstance(rows, list) and cols and rows:
                     p_ev = doc.add_paragraph()
                     p_ev.paragraph_format.space_before = Pt(4)
                     p_ev.paragraph_format.space_after = Pt(2)
@@ -295,7 +463,9 @@ def build_response_docx(project_root: Path, output_docx: Path, title: str = "Res
                                 p.runs[0].font.name = "Arial"
                     for ri, row_data in enumerate(rows):
                         row_cells = tbl.rows[ri + 1].cells
-                        for ci, val in enumerate(row_data):
+                        if not isinstance(row_data, list):
+                            continue
+                        for ci, val in enumerate(row_data[: len(cols)]):
                             row_cells[ci].text = str(val)
                             for p in row_cells[ci].paragraphs:
                                 if p.runs:
@@ -307,22 +477,58 @@ def build_response_docx(project_root: Path, output_docx: Path, title: str = "Res
                 p_sep.paragraph_format.space_before = Pt(4)
                 p_sep.paragraph_format.space_after = Pt(8)
 
-    output_docx.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(str(output_docx))
+    try:
+        output_docx.parent.mkdir(parents=True, exist_ok=True)
+        doc.save(str(output_docx))
+    except OSError as exc:
+        raise RenderInputError(f"Failed to write output docx '{output_docx}': {exc}") from exc
+
     return output_docx
 
 
 def main() -> int:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Render Response_to_Reviewers.docx from atomic JSON units")
     parser.add_argument("--project-root", required=True)
-    parser.add_argument("--output-docx", default="", help="Destination docx path. Defaults to <project_root>/Response_to_Reviewers.docx")
+    parser.add_argument(
+        "--output-docx",
+        default="",
+        help="Destination docx path. Defaults to <project_root>/Response_to_Reviewers.docx",
+    )
     parser.add_argument("--title", default="Response to Reviewers")
+    parser.add_argument(
+        "--internal-draft",
+        action="store_true",
+        help="Show internal strategy tags (e.g. [Push back]) in Comment headings for internal review",
+    )
+    parser.add_argument(
+        "--allow-undrafted-email",
+        action="store_true",
+        help="Skip unoverwritten 000_email.json check for internal draft preview",
+    )
     args = parser.parse_args()
 
     root = Path(args.project_root)
     out_docx = Path(args.output_docx) if args.output_docx else root / "Response_to_Reviewers.docx"
 
-    build_response_docx(root, out_docx, title=args.title)
+    try:
+        build_response_docx(
+            root,
+            out_docx,
+            title=args.title,
+            internal_draft=args.internal_draft,
+            allow_undrafted_email=args.allow_undrafted_email,
+        )
+    except UndraftedEmailError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    except RenderInputError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"ERROR: Unexpected render_docx failure ({exc.__class__.__name__}: {exc})", file=sys.stderr)
+        return 2
+
     print(f"WROTE docx: {out_docx}")
     return 0
 
