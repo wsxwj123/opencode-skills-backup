@@ -466,13 +466,15 @@ def parse_supplementary(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 }
             )
 
-    figures = [figures_by_num[k] for k in sorted(figures_by_num)]
-    tables = [tables_by_num[k] for k in sorted(tables_by_num)]
+    figure_details = [figures_by_num[k] for k in sorted(figures_by_num)]
+    table_details = [tables_by_num[k] for k in sorted(tables_by_num)]
     return {
         "sections": sections,
         "has_methods_section": any(s["is_methods"] for s in sections),
-        "figures": figures,
-        "tables": tables,
+        "figures": [f["id"] for f in figure_details],
+        "tables": [t["id"] for t in table_details],
+        "figure_details": figure_details,
+        "table_details": table_details,
     }
 
 
@@ -553,8 +555,8 @@ def build_si_index(
     si_rows = load_document_rows(supplementary_path)
     parsed = parse_supplementary(si_rows)
 
-    si_fig_ids = {f["id"] for f in parsed["figures"]}
-    si_tab_ids = {t["id"] for t in parsed["tables"]}
+    si_fig_ids = set(parsed["figures"])
+    si_tab_ids = set(parsed["tables"])
     has_methods = parsed["has_methods_section"]
 
     if manuscript_path is not None:
@@ -605,6 +607,8 @@ def build_si_index(
         "has_methods_section": has_methods,
         "figures": parsed["figures"],
         "tables": parsed["tables"],
+        "figure_details": parsed["figure_details"],
+        "table_details": parsed["table_details"],
         "manuscript_cross_check": cross_check,
         "missing_in_si": missing_in_si,
         "si_methods_missing": si_methods_missing,
@@ -685,9 +689,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"错误：无法写入输出文件 {out_path}：{exc}", file=sys.stderr)
         return 2
 
+    resolved_out = str(out_path.resolve())
     summary_line = {
         "ok": True,
-        "output": str(out_path.resolve()),
+        "output_file": resolved_out,
+        "output": resolved_out,
+        "summary": payload["summary"],
         "section_count": payload["summary"]["section_count"],
         "methods_section_count": payload["summary"]["methods_section_count"],
         "has_methods_section": payload["has_methods_section"],
