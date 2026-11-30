@@ -29,7 +29,7 @@ license: Proprietary
 7. **引用与排版**：正文一律 `[n]`，节末附 Vancouver 列表；化学式与统计符使用上下标与斜体（见 `references/writing-templates.md`）。
 8. **期刊上限与占位清零**：提纲须在 `target_journal` 字数上限内；合并前 `CITE_PENDING`/`DATA_PENDING`/`REF_DROPPED` 必须清零。
 9. **状态持久化门禁**：写前 `write-cycle --section` 加载局部上下文并 `Read` 指定 references，写后带 `--finalize --refs-confirmed` 收口（缺则 exit 2）。
-10. **子代理配额封顶（硬顶 ≤6 次）**：Stage 1–4 为 `0` 次；Stage 5 默认主会话直写（长节按需备料/盲写与关键节盲检共 `0–4` 次）；Stage 6 仅 `1` 次聚合核实（`scripts/refute_verifier.py`）；Stage 7 仅 `1` 次投稿包盲检。
+10. **子代理配额封顶（硬顶 ≤6 次）**：Stage 1–4 为 `0` 次；Stage 5 默认主会话直写（长节按需备料/盲写与关键节盲检共 `0–4` 次，非关键节走 `scripts/section_gate.py` 确定性签发 `.review_pass/`）；Stage 6 仅 `1` 次聚合核实（`scripts/refute_verifier.py`）；Stage 7 仅 `1` 次投稿包盲检。
 
 ## 🚀 7 阶段主线（进阶段前必 Read 对应文件）
 
@@ -39,7 +39,7 @@ license: Proprietary
 | **Stage 2 故事线与图集** | `/storyline`（体裁确认、期刊约束、引用密度、3 titles、确认后 `SIGNOFF_CMD` 落锁）；`/figure-plan` | `references/workflow-writing.md` (Stage 2) |
 | **Stage 3 文献检索与核验** | `/literature` → `citation_guard.py --require-mcp --write-back` → 小节矩阵与连续重编号 | `references/workflow-writing.md` (Stage 3) + `citation-policy.md` |
 | **Stage 4 导表/识图/统计/缩写** | `/import-table`（`scripts/data_table_importer.py`）、`/figure`（`add-figure`）、`/stat-helper`（`add-stat-method`）、`add-abbreviation` | `references/workflow-writing.md` (Stage 4) + `data-figure-config.md` |
-| **Stage 5 逐节撰写与摘要** | `/write`（`write-cycle`→`prewrite_gate`→`figure_analysis_gate`→`citation_claim_check`→主会话直写或按需 `delegate_write`→节末确认/`section-dod`→`--finalize`）；全文完写 `/abstract` | `references/workflow-writing.md` (Stage 5) + `writing-templates.md` + `anti-ai-protocol.md` + `dod_checklist.json` |
+| **Stage 5 逐节撰写与摘要** | `/write`（`write-cycle`→`prewrite_gate`→`figure_analysis_gate`→`citation_claim_check`→主会话直写或按需 `delegate_write`→节末确认：关键节 `section-dod` 盲检 / 非关键节 `section_gate.py` 确定性收口→`--finalize`）；全文完写 `/abstract` | `references/workflow-writing.md` (Stage 5) + `writing-templates.md` + `anti-ai-protocol.md` + `dod_checklist.json` |
 | **Stage 6 全稿质控与合规** | `/check`（字数/引文/联网 `citation_guard`/`style_checker`/`proofread`/占位/缩写/跨节对账 + 三静态锚单次核查 `scripts/refute_verifier.py pack/verify --workdir .state/check`）；`/compliance-check` | `references/workflow-writing.md` (Stage 6) + `submission-and-compliance.md` |
 | **Stage 7 投稿包与导出** | `/submission-pack`（Cover Letter+Aims & Scope/Statements/Keywords/Source Data + 1 次 `submission-pack-dod`）、可选 `/presubmission-inquiry`、`/merge`、`/export_bib` | `references/workflow-writing.md` (Stage 7) + `submission-and-compliance.md` |
 
