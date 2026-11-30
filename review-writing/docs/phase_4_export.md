@@ -52,6 +52,10 @@
      rm -f tmp/xref_corpus.md
      ```
 
+4e. **未来方向段与 Metadata / COI 块（须在 Step 5 `manuscript-dod` 盲检前写入，供 R15/R19 核验）**：
+   - **未来方向段**：结论缺独立段时按 `references/writing_guidelines.md` §6 补 ≥3 条并回同步末节草稿；
+   - **Metadata / COI 块**：按 `references/writing_guidelines.md` §7 在 `exports/Final_Review.md` 文末补齐检索截止日、数据库、COI、资助声明与数据可得性声明。
+
 ## Step 5–7: 全稿统一盲检、DOCX 导出与投稿包收尾
 
 5. **终稿字数校验 + 1 次全稿统一 `manuscript-dod` 盲检（🔴 严禁传 `--section` / `--root`）**：
@@ -61,11 +65,7 @@
    ```
    硬项失败最多修 2 轮并回同步 `drafts/`，仍败则 HALT；无法派独立子代理须明告降级。
 
-5b. **未来方向段**：结论缺独立段时按 `references/writing_guidelines.md` §6 补 ≥3 条并回同步末节草稿。
-
-5c. **Metadata 块**：按 `references/writing_guidelines.md` §7 在文末补检索截止日/数据库/COI/资助声明。
-
-5d. **导出 `.docx`**：`python3 scripts/export_docx.py --md exports/Final_Review.md --out exports/Final_Review.docx`（按需加 `--bib`/`--csl`）。
+5b. **导出 `.docx`**：`python3 scripts/export_docx.py --md exports/Final_Review.md --out exports/Final_Review.docx`（按需加 `--bib`/`--csl`）。
 
 6. **Phase 4 收尾**：`python3 scripts/state_manager.py set-phase --phase 4 --completed true` + Checkpoint（`[review] Phase 4: export finalized`）+ 更新 `outline.md`。
 

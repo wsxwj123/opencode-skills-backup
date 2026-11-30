@@ -135,7 +135,7 @@ not_for:
 
 > 📖 **完整步骤见 `docs/phase_4_export.md`（原子重排、编译、4a–4d 缩写与 xref 交叉引用核查、全稿统一盲检、DOCX 导出与投稿包）。**
 
-`check-pending` → Round 3 HALT → 编译前运行 `citation_remapper.py --drafts-dir drafts --index data/literature_index.json --matrix data/synthesis_matrix.json --remap` + `check_global_citation_sequence.py` + `validate_citations.py --live` + `citation_guard.py --write-back` → `export_bibtex` → `compile_manuscript.py merge` → **4a** `consolidate_references.py` → **4b** 跨节连贯性 → **4c** `abbreviation_consistency.py --drafts-dir drafts` → **4d** 交叉引用（xref）候选表直呈（`xref-corpus` + `structure_outline.py --manuscript tmp/xref_corpus.md`，跳过 `Figure S*`/`Table S*`，无悬空删 `tmp/xref_corpus.md`）→ **1 次全稿统一 `manuscript-dod` 独立盲检（严禁传 `--section`）** → 未来方向 + Metadata → `export_docx.py` → `set-phase 4 --completed true` → 投稿包收尾（`references/submission_and_review.md` + `submission-pack-dod`）→ `set-phase 5 --completed true`。
+`check-pending` → Round 3 HALT → 编译前运行 `citation_remapper.py --drafts-dir drafts --index data/literature_index.json --matrix data/synthesis_matrix.json --remap` + `check_global_citation_sequence.py` + `validate_citations.py --live` + `citation_guard.py --write-back` → `export_bibtex` → `compile_manuscript.py merge` → **4a** `consolidate_references.py` → **4b** 跨节连贯性 → **4c** `abbreviation_consistency.py --drafts-dir drafts` → **4d** 交叉引用（xref）候选表直呈（`xref-corpus` + `structure_outline.py --manuscript tmp/xref_corpus.md`，跳过 `Figure S*`/`Table S*`，无悬空删 `tmp/xref_corpus.md`）→ **4e** 未来方向 + Metadata/COI → **1 次全稿统一 `manuscript-dod` 独立盲检（严禁传 `--section`）** → `export_docx.py` → `set-phase 4 --completed true` → 投稿包收尾（`references/submission_and_review.md` + `submission-pack-dod`）→ `set-phase 5 --completed true`。
 
 ---
 
