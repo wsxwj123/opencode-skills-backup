@@ -45,7 +45,7 @@ python3 "[SKILL_DIR]/scripts/init_project.py" --title "[review title]" --base "[
      ```
   3. **Layer 1 必跑**：`python3 scripts/split_audit.py --text tmp/draft_import.md --headings tmp/heading_manifest.json --manifest tmp/split_manifest.json --atoms-glob 'drafts/section_*.md' --split-to-level 2 --root . --report tmp/split_audit_report.json`（exit≠0 回退重拆，最多 2 轮，禁手改蒙混）。
   4. **Layer 2 恒跑**：拼 `tmp/split_verify_ctx.md`（标题树 + 各 atom 首尾行），跑 `delegate_review.py pack/verify --checklist "[DOD_CHECKLIST]" --gate split_boundary`（`[WRONG]` 重切，`[UNCERTAIN]` 判 fail 交用户）。
-  5. **HALT 确认**：展示拆分表与核验结果，确认后更新 `outline.md`（保留数字节号前缀）。
+  5. **HALT 确认与结构签字**：展示拆分表与核验结果，待用户明确确认后更新 `outline.md`（保留数字节号前缀），并执行结构签字落锁：`python3 scripts/structure_signoff_gate.py confirm --root . --note "polish-mode split confirmed"`（未经用户确认严禁运行）。
 - **Step 3–4 诊断与优先级（Hard Block）**：逐节跑 `word_counter.py`、统计引用/500词与 AI 命中，归类 `keep`/`polish`/`rewrite`/`missing`，**须等用户为每节指定明确标签**。
 - **Step 5 引文导入**：识别 `[N]` 或作者年份（先转 `[N]`），写 `tmp/existing_refs.json`（**保留原 `[N]` 为 `global_id`，不重排**）并入 `data/literature_index.json`，跑 `citation_guard.py`；无参考表则记 `citations_imported: false`。Zotero 用 `--find-root-title`/`--init` 建树。Git Checkpoint（`[review] Phase 0-P: citations imported`）。
-- **Step 6 初始化状态**：写 `state.json`（`mode:"polish"`, `phase:3`, `completed_sections`, `pending_sections:{rewrite,polish,missing}`, `zotero_root_key`, `citations_imported`），Checkpoint（`[review] Phase 0-P: polish mode initialized`），进入 `docs/phase_3_writing.md`。
+- **Step 6 初始化状态**：写 `state.json`（`mode:"polish"`, `phase:3`, `completed_sections`, `keep_sections`, `section_status`, `pending_sections:{rewrite,polish,missing}`, `zotero_root_key`, `citations_imported`），Checkpoint（`[review] Phase 0-P: polish mode initialized`），进入 `docs/phase_3_writing.md`。

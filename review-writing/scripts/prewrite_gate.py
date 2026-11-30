@@ -41,6 +41,13 @@ CLI：python3 prewrite_gate.py --section <section_id> --root <project_root>
 
 from __future__ import annotations
 
+import sys as _sys
+try:  # Windows GBK 控制台/管道捕获下 UTF-8 防 UnicodeEncodeError
+    _sys.stdout.reconfigure(encoding="utf-8")
+    _sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 import argparse
 import json
 import os
@@ -237,12 +244,77 @@ def load_outline_order(root):
     return order
 
 
-def completed_sections(root):
+def load_project_state(root):
+    """读取 <root>/state.json；缺失或非对象返回空 dict。"""
     payload = _load_json(os.path.join(root, "state.json"))
-    if isinstance(payload, dict):
-        done = payload.get("completed_sections")
-        if isinstance(done, list):
-            return [str(s) for s in done]
+    return payload if isinstance(payload, dict) else {}
+
+
+def is_polish_mode(state):
+    """当且仅当 state.json['mode'] == 'polish' 时返回 True。"""
+    if not isinstance(state, dict):
+        return False
+    return str(state.get("mode", "")).strip().lower() == "polish"
+
+
+def is_keep_section(state, section):
+    """判断 section 在 state.json 中是否标记为原稿保留节（keep）。
+
+    兼容合法状态表示：
+    - keep_sections: ["1.1", ...]
+    - section_status / section_actions: {"1.1": "keep"} 或 {"1.1": {"status"|"action": "keep"}}
+    - sections: dict 或 list([{"id"|"section"|"section_id": "1.1", "status"|"action": "keep"}])
+    """
+    if not isinstance(state, dict):
+        return False
+    target = str(section).strip()
+    if not target:
+        return False
+
+    def _entry_is_keep(val):
+        if isinstance(val, str):
+            return val.strip().lower() == "keep"
+        if isinstance(val, dict):
+            return (
+                str(val.get("status", "")).strip().lower() == "keep"
+                or str(val.get("action", "")).strip().lower() == "keep"
+            )
+        return False
+
+    keep_list = state.get("keep_sections")
+    if isinstance(keep_list, list) and _section_matches(target, keep_list):
+        return True
+
+    for map_key in ("section_status", "section_actions"):
+        mapping = state.get(map_key)
+        if isinstance(mapping, dict):
+            for k, v in mapping.items():
+                if str(k).strip() == target and _entry_is_keep(v):
+                    return True
+
+    sections_field = state.get("sections")
+    if isinstance(sections_field, dict):
+        for k, v in sections_field.items():
+            if str(k).strip() == target and _entry_is_keep(v):
+                return True
+    elif isinstance(sections_field, list):
+        for item in sections_field:
+            if not isinstance(item, dict):
+                continue
+            sid = str(
+                item.get("id") or item.get("section") or item.get("section_id") or ""
+            ).strip()
+            if sid == target and _entry_is_keep(item):
+                return True
+
+    return False
+
+
+def completed_sections(root):
+    payload = load_project_state(root)
+    done = payload.get("completed_sections")
+    if isinstance(done, list):
+        return [str(s) for s in done]
     return []
 
 
@@ -372,6 +444,9 @@ def main():
                           "warnings": []}, ensure_ascii=False))
         return 1
 
+    state = load_project_state(root)
+    polish_mode = is_polish_mode(state)
+
     # ---- check 2: 大纲就位 ----
     order = load_outline_order(root)
     if not order:
@@ -412,6 +487,15 @@ def main():
                     f"section {prev!r} 盲检为人工放行(manual override, reason={marker.get('reason', '')!r})；"
                     f"语义正确性未经独立盲检核验")
             checks.append(chk)
+        elif polish_mode and is_keep_section(state, prev):
+            checks.append({
+                "name": "blind_review",
+                "ok": True,
+                "prev": prev,
+                "skipped": True,
+                "reason": "polish_mode",
+                "note": "keep section exempt in polish mode",
+            })
         elif args.allow_manual_review is not None:
             reason = (args.allow_manual_review or "").strip()
             if not reason:
@@ -503,6 +587,16 @@ def main():
                 f"section {section!r}(level {level}) 文献 {n_rows} 条 < 软目标 {soft_target}；"
                 f"建议补足以保证综述覆盖度（不阻断）")
         checks.append(chk)
+    elif polish_mode:
+        checks.append({
+            "name": "literature_matrix",
+            "ok": True,
+            "rows": n_rows,
+            "level": level,
+            "floor": floor,
+            "skipped": True,
+            "reason": "polish_mode",
+        })
     else:
         failures.append(
             f"section {section!r}(level {level}) 文献矩阵仅 {n_rows} 条 < 硬地板 {floor}")
@@ -517,6 +611,13 @@ def main():
         evidence = section_search_evidence(root, section, warnings)
         if evidence:
             checks.append({"name": "section_search_done", "ok": True, "evidence": evidence})
+        elif polish_mode:
+            checks.append({
+                "name": "section_search_done",
+                "ok": True,
+                "skipped": True,
+                "reason": "polish_mode",
+            })
         elif args.allow_no_search is not None:
             reason = (args.allow_no_search or "").strip()
             if not reason:
