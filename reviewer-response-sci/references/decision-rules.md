@@ -102,6 +102,6 @@
 针对 Vancouver、Nature、IEEE 等按正文首次出现顺序动态编号的期刊，回复审稿意见并新增文献时须兼顾审稿核对与 Word 文献域代码（Field Codes）完整性：
 
 1. **回复信中的新增引文标注**：在 `response_en` 中提及新增文献时，优先采用 `[Author et al., Year, DOI:...]` 稳定标识，或同步标出对应 `citation_registry.json` 条目（例如 `[Smith et al., 2023, DOI:10.xxxx/xxxx; citation_registry Ref #43]`），确保全稿序号重排后审稿人与编辑仍可精准核对。必要时附注说明：`"Reference numbers in the revised manuscript will update sequentially upon final reference-manager formatting."`
-2. **内部登记与核验兼容**：`citation_registry.json` 仍按 `original_ref_count + 1` 顺延分配 `ref_number`，以维持 `citation_guard.py` 真实性核验与 `citation_ref_tracker.py` 编号连续性检查正常通过。
+2. **内部登记与核验兼容**：`citation_registry.json` 仍按 `original_ref_count + 1` 顺延分配 `ref_number`。`scripts/citation_ref_tracker.py` 已原生兼容 `[N]`、`Ref #N` / `citation_registry Ref #N` 与 `DOI:10.xxxx/...`（自动裁剪尾标点并小写匹配 `citation_registry.json` 的 `doi` 字段，同条目多标法自动集合去重；未登记 DOI 记入 `undefined_dois`，在 `--fail-on-undefined` 下拦截），无需为兼容脚本强行硬写易漂移的方括号序号。
 3. **主稿落地防错提示（`manuscript_edit_plan.md`）**：凡涉及新增引用的修改条目，须在 `manuscript_edit_plan.md` 与对应 unit 的 `notes_support_zh` 中明确提示作者：**请在 Word 中通过 EndNote 或 Zotero 插件（Cite While You Write）插入该新增文献（附 DOI/PMID），由插件自动重排全稿正文与文末 References 序号；切勿在正文前部手工硬敲末尾编号（如 `[43]`），以免破坏动态域代码并引发顺序编号错位。**
 

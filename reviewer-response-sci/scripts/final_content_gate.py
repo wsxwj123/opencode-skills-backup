@@ -4,9 +4,20 @@
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 from pathlib import Path
 
-from unit_glob import iter_units
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from rebuttal_rules import (  # noqa: E402
+    configure_utf8_stdio,
+    is_no_change_text,
+    is_pure_rebuttal_no_change,
+    is_rebuttal_strategy,
+)
 
 
 def _norm(v: object) -> str:
@@ -28,7 +39,35 @@ def _is_placeholder(v: object) -> bool:
     return any(m in n for m in markers)
 
 
+def _load_units_strict(units_dir: Path, failures: list[str]) -> list[tuple[Path, dict]]:
+    """Load reviewer-response units, recording failures on malformed JSON.
+
+    Valid JSON dicts lacking `unit_id` (foreign flat files from revise-sci) are
+    still skipped with a stderr warning for shared-root compatibility.
+    """
+    loaded: list[tuple[Path, dict]] = []
+    for p in sorted(units_dir.glob("*.json")):
+        try:
+            raw = p.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, json.JSONDecodeError) as exc:
+            failures.append(f"{p.name}: invalid JSON ({exc})")
+            continue
+        if not isinstance(data, dict):
+            failures.append(f"{p.name}: invalid JSON (top-level must be object)")
+            continue
+        if "unit_id" not in data:
+            sys.stderr.write(
+                f"[final_content_gate] skip non-unit json {p.name} "
+                f"(no 'unit_id'; not a reviewer-response unit)\n"
+            )
+            continue
+        loaded.append((p, data))
+    return loaded
+
+
 def main() -> int:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Fail if placeholder content remains in units/*.json")
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--allow-placeholder", action="store_true")
@@ -40,29 +79,53 @@ def main() -> int:
 
     root = Path(args.project_root)
     units_dir = root / "units"
-    if not units_dir.exists():
+    if not root.exists() or not root.is_dir() or not units_dir.exists() or not units_dir.is_dir():
         print("FINAL_CONTENT_GATE: FAIL")
         print(f"- Missing units directory: {units_dir}")
         return 1
 
     failures: list[str] = []
-    for p, unit in iter_units(units_dir):
+    units = _load_units_strict(units_dir, failures)
+    for p, unit in units:
         if unit.get("section") == "email":
             continue
         uid = unit.get("unit_id", p.name)
-        content = unit.get("content", {})
+        content = unit.get("content")
+        if not isinstance(content, dict):
+            failures.append(f"{uid}: invalid/missing content (must be object)")
+            continue
 
-        required_scalar = [
+        core_scalar = [
             "reviewer_comment_zh",
             "reviewer_intent_zh",
             "response_zh",
             "response_en",
-            "revised_excerpt_en",
-            "revised_excerpt_zh",
         ]
-        for k in required_scalar:
+        for k in core_scalar:
             if _is_placeholder(content.get(k)):
                 failures.append(f"{uid}: placeholder in content.{k}")
+
+        strategy = content.get("strategy")
+        is_reb = is_rebuttal_strategy(strategy)
+        en_val = content.get("revised_excerpt_en")
+        zh_val = content.get("revised_excerpt_zh")
+        en_nc = is_no_change_text(en_val)
+        zh_nc = is_no_change_text(zh_val)
+        pure_rebuttal_nc = is_pure_rebuttal_no_change(content)
+
+        if not en_nc and _is_placeholder(en_val):
+            failures.append(f"{uid}: placeholder in content.revised_excerpt_en")
+        if not zh_nc and _is_placeholder(zh_val):
+            failures.append(f"{uid}: placeholder in content.revised_excerpt_zh")
+
+        if en_nc != zh_nc:
+            failures.append(
+                f"{uid}: asymmetric no-change excerpts between content.revised_excerpt_en and content.revised_excerpt_zh"
+            )
+        elif en_nc and zh_nc and not is_reb:
+            failures.append(
+                f"{uid}: no-change excerpts not allowed for non-rebuttal strategy {strategy!r}"
+            )
 
         for k in ["notes_core_zh", "notes_support_zh"]:
             arr = content.get(k, [])
@@ -72,14 +135,18 @@ def main() -> int:
             if any(_is_placeholder(x) for x in arr):
                 failures.append(f"{uid}: placeholder in content.{k}")
 
-        actions = content.get("modification_actions", [])
-        if not isinstance(actions, list) or not actions:
-            failures.append(f"{uid}: missing/empty content.modification_actions")
+        actions = content.get("modification_actions")
+        if not isinstance(actions, list):
+            failures.append(f"{uid}: missing/invalid content.modification_actions (must be list)")
+        elif not actions:
+            if not pure_rebuttal_nc:
+                failures.append(f"{uid}: missing/empty content.modification_actions")
         else:
             for i, act in enumerate(actions):
-                reason = ""
-                if isinstance(act, dict):
-                    reason = act.get("reason", "")
+                if not isinstance(act, dict):
+                    failures.append(f"{uid}: invalid content.modification_actions[{i}] (must be object)")
+                    continue
+                reason = act.get("reason", "")
                 if _is_placeholder(reason):
                     failures.append(f"{uid}: placeholder in content.modification_actions[{i}].reason")
 
@@ -95,4 +162,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
