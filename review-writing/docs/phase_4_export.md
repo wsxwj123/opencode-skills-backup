@@ -15,7 +15,7 @@
    python3 scripts/validate_citations.py --live --live-used-only --fail-on-orphan --fail-on-live --fail-on-trace --retries 2
    python3 scripts/citation_guard.py --index data/literature_index.json --log data/citation_guard_report.json --write-back --manual-review data/manual_review_queue.json
    ```
-   非零即阻断；`--live` 不可达须明告「联网核验不可用」，禁自判通过，提示用户抽验 2–3 条 PMID/DOI。
+   仅当 `data/synthesis_matrix.json` 存在且非空时附加 `--matrix data/synthesis_matrix.json`；Polish Mode 无综合矩阵时省略 `--matrix`（仅重排正文与 `data/literature_index.json`）。非零即阻断；`--live` 不可达须明告「联网核验不可用」，禁自判通过，提示用户抽验 2–3 条 PMID/DOI。
 3. **导出 BibTeX**：Zotero 跑 `zotero_manager.py --export-bibtex --output exports/references.bib --root-key ROOT_KEY`；None/EndNote 跑 `export_bibtex.py --input data/literature_index.json --output exports/references.bib --clean`。
 
 ## Step 4: 编译、参考表、连贯性、缩写与交叉引用核查

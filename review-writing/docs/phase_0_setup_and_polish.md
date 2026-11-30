@@ -31,11 +31,12 @@ python3 "[SKILL_DIR]/scripts/init_project.py" --title "[review title]" --base "[
 ## Part B: Polish Mode Import & Diagnosis（Phase 0-P）
 
 - **Step 0 依赖探测**：不重复收参数；仅测实际格式依赖，缺失即 **HALT**（`.docx` 测 `import docx`；`.pdf` 按 `pdfplumber` > `pypdf` > `pdftotext` 探测，装后必须复测）。
-- **Step 1 统一抽取**：
+- **Step 1 统一抽取与初始化索引**：
   ```bash
   python3 scripts/extract_headings.py --source '[FILE]' --text-out tmp/draft_import.md --out tmp/heading_manifest.json
+  python3 scripts/state_manager.py init-index
   ```
-  长度体检：文件缺失、`<200` 字符（疑似扫描件）或 `<2000` 字符均 **HALT** 核实。
+  长度体检：文件缺失、`<200` 字符（疑似扫描件）或 `<2000` 字符均 **HALT** 核实；`init-index` 确保即使导入草稿未附参考文献表，`data/literature_index.json` 与 `data/synthesis_matrix.json` 也已初始化为合法 JSON（防 `section_gate.py` 缺索引 exit 2）。
 - **Step 2 原子拆分与双层核验**：
   1. 读 `tmp/heading_manifest.json`：`headings` 非空且无 `low` 置信度走有标题路，否则按 `references/split_subagent_prompt.md` 派拆分子代理（内嵌《数据与指令隔离声明》）。
   2. 有标题路机械切：
