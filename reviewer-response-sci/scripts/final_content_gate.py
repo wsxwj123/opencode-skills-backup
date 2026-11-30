@@ -22,10 +22,26 @@ from rebuttal_rules import (  # noqa: E402
 )
 
 
+_DEFERRED_HINT = (
+    " (contains 'Not provided by user'; "
+    "set status.user_confirmed_deferred=true only after explicit user confirmation)"
+)
+
+
 def _norm(v: object) -> str:
     if v is None:
         return ""
     return str(v).strip().lower()
+
+
+def _contains_not_provided(v: object) -> bool:
+    return "not provided by user" in _norm(v)
+
+
+def _deferred_hint(v: object, *, confirmed_deferred: bool) -> str:
+    if not confirmed_deferred and _contains_not_provided(v):
+        return _DEFERRED_HINT
+    return ""
 
 
 def _is_explicit_ai_placeholder(v: object) -> bool:
@@ -126,8 +142,10 @@ def main() -> int:
             "response_en",
         ]
         for k in core_scalar:
-            if _is_placeholder(content.get(k), allow_not_provided=confirmed_deferred):
-                failures.append(f"{uid}: placeholder in content.{k}")
+            val = content.get(k)
+            if _is_placeholder(val, allow_not_provided=confirmed_deferred):
+                hint = _deferred_hint(val, confirmed_deferred=confirmed_deferred)
+                failures.append(f"{uid}: placeholder in content.{k}{hint}")
 
         strategy = content.get("strategy")
         is_reb = is_rebuttal_strategy(strategy)
@@ -144,9 +162,11 @@ def main() -> int:
                 failures.append(f"{uid}: placeholder in content.revised_excerpt_zh")
         else:
             if not en_nc and _is_placeholder(en_val, allow_not_provided=confirmed_deferred):
-                failures.append(f"{uid}: placeholder in content.revised_excerpt_en")
+                hint = _deferred_hint(en_val, confirmed_deferred=confirmed_deferred)
+                failures.append(f"{uid}: placeholder in content.revised_excerpt_en{hint}")
             if not zh_nc and _is_placeholder(zh_val, allow_not_provided=confirmed_deferred):
-                failures.append(f"{uid}: placeholder in content.revised_excerpt_zh")
+                hint = _deferred_hint(zh_val, confirmed_deferred=confirmed_deferred)
+                failures.append(f"{uid}: placeholder in content.revised_excerpt_zh{hint}")
 
             if en_nc != zh_nc:
                 failures.append(
@@ -163,7 +183,9 @@ def main() -> int:
                 failures.append(f"{uid}: missing/empty content.{k}")
                 continue
             if any(_is_placeholder(x, allow_not_provided=confirmed_deferred) for x in arr):
-                failures.append(f"{uid}: placeholder in content.{k}")
+                has_np = any(_contains_not_provided(x) for x in arr)
+                hint = _DEFERRED_HINT if (not confirmed_deferred and has_np) else ""
+                failures.append(f"{uid}: placeholder in content.{k}{hint}")
 
         actions = content.get("modification_actions")
         if not isinstance(actions, list):
@@ -178,7 +200,8 @@ def main() -> int:
                     continue
                 reason = act.get("reason", "")
                 if _is_placeholder(reason, allow_not_provided=confirmed_deferred):
-                    failures.append(f"{uid}: placeholder in content.modification_actions[{i}].reason")
+                    hint = _deferred_hint(reason, confirmed_deferred=confirmed_deferred)
+                    failures.append(f"{uid}: placeholder in content.modification_actions[{i}].reason{hint}")
 
     if failures:
         print("FINAL_CONTENT_GATE: FAIL")

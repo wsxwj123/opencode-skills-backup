@@ -4,8 +4,8 @@
 from __future__ import annotations
 import sys as _sys
 try:  # Windows GBK 控制台/管道捕获下 emoji print 防 UnicodeEncodeError
-    _sys.stdout.reconfigure(encoding="utf-8")
-    _sys.stderr.reconfigure(encoding="utf-8")
+    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
 
@@ -16,7 +16,19 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from unit_glob import iter_units
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in _sys.path:
+    _sys.path.insert(0, _SCRIPT_DIR)
+
+from rebuttal_rules import (  # noqa: E402
+    NO_CHANGE_WORDS,
+    has_valid_cross_ref,
+    is_no_change_text,
+    is_pure_rebuttal_no_change,
+    is_user_confirmed_deferred,
+    normalize_text,
+)
+from unit_glob import iter_units  # noqa: E402
 
 try:
     import fcntl
@@ -210,23 +222,51 @@ def cmd_rollback(args) -> int:
 
 
 _PLACEHOLDER = "[PENDING Step 7]"
-_NO_CHANGE_VALUES = {"无", "无改动", "n/a", "none"}
+_NO_CHANGE_VALUES = NO_CHANGE_WORDS | {"无改动"}
 
 
-def _is_placeholder(value: str) -> bool:
-    v = value.strip()
+def _is_explicit_ai_placeholder(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    low = value.strip().lower()
     return (
-        not v
-        or v == _PLACEHOLDER
-        or v.startswith("[AI_FILL_REQUIRED]")
-        or v.startswith("[PENDING")
-        or v.startswith("【待AI")
-        or v.startswith("【待")
+        low == _PLACEHOLDER.lower()
+        or low.startswith("[ai_fill_required]")
+        or low.startswith("[pending")
+        or "待ai" in low
+        or "ai_fill_required" in low
+        or value.strip().startswith("【待")
     )
 
 
-def _is_no_change(value: str) -> bool:
-    return value.strip().lower() in _NO_CHANGE_VALUES
+def _is_placeholder(value: object, *, allow_not_provided: bool = False) -> bool:
+    if not isinstance(value, str):
+        return True
+    v = value.strip()
+    low = v.lower()
+    if not v:
+        return True
+    if not allow_not_provided and low == "not provided by user":
+        return True
+    return _is_explicit_ai_placeholder(v)
+
+
+def _is_no_change(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    return is_no_change_text(value) or normalize_text(value) in _NO_CHANGE_VALUES
+
+
+def _extract_cross_ref_label(content: dict) -> str:
+    raw = content.get("cross_ref")
+    if isinstance(raw, str):
+        return raw.strip()
+    if isinstance(raw, dict):
+        for key in ("target_unit_id", "unit_id"):
+            val = raw.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
 
 
 def cmd_aggregate_edit_plan(args) -> int:
@@ -239,41 +279,90 @@ def cmd_aggregate_edit_plan(args) -> int:
         print(f"- manuscript_edit_plan.md not found: {plan_path}")
         return 1
 
-    # Load all units: uid -> content dict
-    units: dict[str, dict] = {}
+    # Load all non-email comment units with their paths so valid cross_ref targets can be resolved.
+    comment_entries: list[tuple[Path, dict]] = []
     for fp in _unit_files(root):
         u = _read_json(fp, {})
+        if not isinstance(u, dict):
+            continue
         uid = u.get("unit_id")
         if not uid:
             continue
         # Skip email-section units — they don't appear in manuscript_edit_plan
         if u.get("section") == "email":
             continue
-        units[uid] = u.get("content", {})
+        comment_entries.append((fp, u))
 
-    if not units:
+    if not comment_entries:
         print("AGGREGATE_EDIT_PLAN: FAIL")
         print("- no unit JSON files found under units/")
         return 1
+
+    comment_units = [u for _, u in comment_entries]
+    valid_unit_ids: set[str] = set()
+    for fp, u in comment_entries:
+        if fp.stem:
+            valid_unit_ids.add(fp.stem)
+        raw_uid = u.get("unit_id")
+        if isinstance(raw_uid, str) and raw_uid.strip():
+            valid_unit_ids.add(raw_uid.strip())
 
     lines = plan_path.read_text(encoding="utf-8").splitlines(keepends=True)
     filled: list[str] = []
     pending: list[str] = []
     skipped_no_change: list[str] = []
 
-    for uid, content in sorted(units.items()):
+    for fp, unit in sorted(comment_entries, key=lambda item: str(item[1].get("unit_id", ""))):
+        uid = str(unit.get("unit_id", ""))
+        content = unit.get("content") if isinstance(unit.get("content"), dict) else {}
         revised = content.get("revised_excerpt_en", "")
+        if not isinstance(revised, str):
+            revised = ""
+        revised_zh = content.get("revised_excerpt_zh", "")
+        if not isinstance(revised_zh, str):
+            revised_zh = ""
 
-        if _is_placeholder(revised):
+        valid_xref = has_valid_cross_ref(
+            unit,
+            valid_unit_ids,
+            units=comment_units,
+            self_aliases={fp.stem},
+        )
+        confirmed_deferred = is_user_confirmed_deferred(unit)
+        pure_rebuttal_nc = is_pure_rebuttal_no_change(content)
+        is_no_change_row = False
+
+        # 1. Valid cross_ref unit with empty/no-change revised excerpt -> exempt from pending
+        if (
+            valid_xref
+            and not _is_explicit_ai_placeholder(revised)
+            and (_is_placeholder(revised, allow_not_provided=confirmed_deferred) or _is_no_change(revised))
+        ):
+            ref_label = _extract_cross_ref_label(content)
+            replacement = f"无改动（见呼应条目 {ref_label}）" if ref_label else "无改动（呼应条目）"
+            is_no_change_row = True
+        # 2. Pure rebuttal / no-change words (full NO_CHANGE_WORDS) -> normalized to "无改动"
+        elif pure_rebuttal_nc or _is_no_change(revised):
+            replacement = "无改动"
+            is_no_change_row = True
+        # 3. User-confirmed deferred unit ("Not provided by user" or empty, non-AI-placeholder) -> exempt
+        elif (
+            confirmed_deferred
+            and not _is_explicit_ai_placeholder(revised)
+            and (not revised.strip() or normalize_text(revised) == "not provided by user")
+        ):
+            replacement = "Not provided by user（用户已确认待补）"
+        # 4. Unfilled placeholder -> still PENDING
+        elif _is_placeholder(revised, allow_not_provided=False):
             pending.append(uid)
             continue
-
-        # Determine replacement text
-        if _is_no_change(revised):
-            replacement = "无改动"
+        # 5. Concrete revised text
         else:
-            revised_zh = content.get("revised_excerpt_zh", "")
-            if revised_zh and not _is_no_change(revised_zh) and not _is_placeholder(revised_zh):
+            if (
+                revised_zh
+                and not _is_no_change(revised_zh)
+                and not _is_placeholder(revised_zh, allow_not_provided=confirmed_deferred)
+            ):
                 replacement = f"{revised} ／ {revised_zh}"
             else:
                 replacement = revised
@@ -286,7 +375,7 @@ def cmd_aggregate_edit_plan(args) -> int:
                 replaced_on_this_uid += 1
 
         if replaced_on_this_uid:
-            if _is_no_change(revised):
+            if is_no_change_row:
                 skipped_no_change.append(uid)
             else:
                 filled.append(uid)

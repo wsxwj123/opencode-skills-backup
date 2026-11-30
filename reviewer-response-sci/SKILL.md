@@ -39,7 +39,7 @@ python "<技能>/scripts/session_journal.py" log --root <project_root> --note "<
   - 本技能**不修改主稿**、不生成 Word track-changes 修订稿；交付时必须提醒用户在 Word 改完主稿后回头校准回复信里的定位锚点与引用片段。
 
 ## 核心规则与写作纪律
-1. **真实性与边界**：严禁虚构实验、统计数据、图表或文献；证据缺失统一标 `Not provided by user`。无法匹配段落时设 `atomic_location.confidence = "low"` 并标 `needs_manual_revision`，绝不编造定位。
+1. **真实性与边界**：严禁虚构实验、统计数据、图表或文献；证据缺失统一标 `Not provided by user`，无法匹配段落时设 `atomic_location.confidence = "low"` 并标 `status.excerpt_state = "needs_manual_revision"`，绝不编造定位。两类待定项默认由门禁拦截，**仅经用户明确确认留待后续补齐或手改后**，方可置 `status.user_confirmed_deferred: true` 或 `status.user_confirmed_manual: true` 解锁放行。
 2. **定位用稳定锚点**：`response_en` 指路用「章节名 + 小节 + 原文关键短句」（如 `in the Methods, the paragraph beginning 'Cells were cultured...'`），不写易漂移的硬行号或整段复制。
 3. **文献检索（串行、间隔 ≥1s）**：生命医学首选 PubMed CLI（`~/edirect/esearch`/`efetch`，带 `< /dev/null`；Windows 走 WSL 或改走 MCP），CS/AI/工程首选 paper-search MCP；主路无结果互为回退。**严禁** `tavily` / `websearch` / `openalex`（pyalex）及并行检索。
 4. **纯反驳合法态（`scripts/rebuttal_rules.py` 单一真源）**：仅当 `content.strategy` 精确命中封闭反驳集合（`Push back` / `Acknowledge` / `Respectfully disagree with evidence` / `Respectfully disagree` / `Rebuttal` / `No change`，大小写/空白规范化，**排除复合策略**）且 `revised_excerpt_en`/`zh` **双侧对称**为无修改词（`无`/`none`/`n/a`/`no change`/`not applicable`/`无需修改`/`无修改`）时，`final_content_gate.py` 豁免空 `modification_actions: []`，`strict_gate.py` 豁免空/null `manuscript_unit_id` 与 `manuscript_sentence_index`。单侧无修改或非反驳/复合策略填无修改词一律 FAIL。
