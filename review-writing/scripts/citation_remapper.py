@@ -395,7 +395,7 @@ def _remap_reference_line(line: str, mapping: Dict[int, int]) -> Tuple[str, int]
     if entry is None:
         return line, 0
     old = int(entry.group(2) or entry.group(3))
-    new = mapping.get(old, old)
+    new = mapping[old]
     if new == old:
         return line, 0
     label = f"[{new}]" if entry.group(2) is not None else f"{new}."
@@ -506,54 +506,58 @@ def check_sequence(
     return True, info
 
 
-def _transform_index_entries(
-    entries: List[Any],
-    first_appearance: List[int],
-    old_to_new: Dict[int, int],
-    reorder_index: bool,
-) -> List[Any]:
-    id_to_entry: Dict[int, dict] = {}
-    leftover: List[Any] = []
+def _build_full_mapping(first_appearance: List[int], registered: Set[int]) -> Dict[int, int]:
+    """Map every registered id. Cited ids get 1..k by first appearance, the rest follow in ascending order."""
+    ordered = first_appearance + sorted(registered - set(first_appearance))
+    return {old_id: new_id for new_id, old_id in enumerate(ordered, start=1)}
+
+
+def _transform_index_entries(entries: List[Any], old_to_new: Dict[int, int]) -> List[Any]:
+    """Renumber every registered entry and order them by new id.
+
+    Entries without an integer global_id keep their relative order after the numbered ones.
+    """
+    numbered: List[dict] = []
+    unnumbered: List[Any] = []
     for entry in entries:
-        if isinstance(entry, dict):
-            gid = entry.get("global_id")
-            if isinstance(gid, int) and not isinstance(gid, bool) and gid in old_to_new and gid not in id_to_entry:
-                id_to_entry[gid] = entry
-                continue
-        leftover.append(entry)
-
-    if not reorder_index:
-        new_entries: List[Any] = []
-        for entry in entries:
-            if isinstance(entry, dict):
-                e = dict(entry)
-                gid = e.get("global_id")
-                if isinstance(gid, int) and not isinstance(gid, bool) and gid in old_to_new:
-                    e["global_id"] = old_to_new[gid]
-                new_entries.append(e)
-            else:
-                new_entries.append(entry)
-        return new_entries
-
-    new_entries = []
-    for old_id in first_appearance:
-        if old_id in id_to_entry:
-            e = dict(id_to_entry[old_id])
-            e["global_id"] = old_to_new[old_id]
-            new_entries.append(e)
-
-    next_id = len(first_appearance) + 1
-    for entry in leftover:
-        if isinstance(entry, dict):
-            e = dict(entry)
-            gid = e.get("global_id")
-            if isinstance(gid, int) and not isinstance(gid, bool):
-                e["global_id"] = next_id
-                next_id += 1
-            new_entries.append(e)
+        if isinstance(entry, dict) and _is_int(entry.get("global_id")):
+            renumbered = dict(entry)
+            renumbered["global_id"] = old_to_new[entry["global_id"]]
+            numbered.append(renumbered)
         else:
-            new_entries.append(entry)
-    return new_entries
+            unnumbered.append(entry)
+    numbered.sort(key=lambda item: item["global_id"])
+    return numbered + unnumbered
+
+
+_CANDIDATE_MATRIX_NAMES = ("synthesis_matrix.json", "literature_matrix.json")
+_MATRIX_LIST_KEYS = ("synthesis_matrix", "literature_matrix", "matrix", "rows")
+
+
+def _matrix_nonempty(path: Path) -> bool:
+    """True when a matrix file holds at least one row. A file that cannot be parsed counts as non-empty."""
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        return True
+    if isinstance(data, list):
+        return len(data) > 0
+    if isinstance(data, dict):
+        for key in _MATRIX_LIST_KEYS:
+            if isinstance(data.get(key), list):
+                return len(data[key]) > 0
+    return False
+
+
+def _natural_file_key(path: Path) -> Tuple[int, List[int], str]:
+    """Sort key by the integers in the file name, same rule as compile_manuscript.py.
+
+    section_1_2.md sorts before section_1_10.md. Names without digits go last, by name.
+    """
+    numbers = [int(x) for x in re.findall(r"\d+", path.stem)]
+    return (0, numbers, path.name) if numbers else (1, [], path.name)
 
 
 def _extract_json_list_container(
@@ -595,9 +599,34 @@ def remap_and_sync(
     if matrix_path is not None:
         raw_mat, mat_data = _read_json_file(matrix_path, "matrix")
         mat_key, mat_list = _extract_json_list_container(
-            mat_data, ("synthesis_matrix", "literature_matrix", "matrix", "rows"), "matrix", matrix_path
+            mat_data, _MATRIX_LIST_KEYS, "matrix", matrix_path
         )
         matrix_loaded = (raw_mat, mat_data, mat_key, mat_list)
+
+    # A matrix that holds rows must be remapped together with the index, and only one may hold rows.
+    data_dir = drafts_dir.resolve().parent / "data" if drafts_dir is not None else index_path.resolve().parent
+    nonempty_candidates = [
+        data_dir / name for name in _CANDIDATE_MATRIX_NAMES if _matrix_nonempty(data_dir / name)
+    ]
+    if matrix_path is None:
+        if nonempty_candidates:
+            names = [candidate.name for candidate in nonempty_candidates]
+            raise RemapRefused(
+                "invalid_input",
+                f"--remap needs --matrix because data/ holds a matrix file with rows: {', '.join(names)}. "
+                f"Add --matrix data/{names[0]}.",
+            )
+    else:
+        other_candidates = [
+            candidate for candidate in nonempty_candidates if candidate.resolve() != matrix_path.resolve()
+        ]
+        if other_candidates:
+            paths = [str(matrix_path)] + [str(candidate) for candidate in other_candidates]
+            raise RemapRefused(
+                "ambiguous_matrix",
+                f"More than one matrix file holds rows: {', '.join(paths)}. Keep the rows in one file only.",
+                paths=paths,
+            )
 
     registered, duplicates = _registered_ids(idx_list)
     if not registered:
@@ -622,15 +651,34 @@ def remap_and_sync(
             unresolved=unresolved,
         )
 
-    old_to_new: Dict[int, int] = {
-        old_id: new_id for new_id, old_id in enumerate(first_appearance, start=1)
-    }
+    if matrix_loaded is not None:
+        unknown_matrix_ids = sorted(
+            {
+                row["global_id"]
+                for row in matrix_loaded[3]
+                if isinstance(row, dict) and _is_int(row.get("global_id"))
+            }
+            - registered
+        )
+        if unknown_matrix_ids:
+            raise RemapRefused(
+                "unregistered_matrix_id",
+                f"Matrix {matrix_path} holds global_id values missing from the index: {unknown_matrix_ids}.",
+                ids=unknown_matrix_ids,
+            )
+
+    # One mapping for body, reference blocks, index and matrix.
+    old_to_new = _build_full_mapping(first_appearance, registered)
+    cited = set(first_appearance)
 
     report: Dict[str, Any] = {
         "files_scanned": len(loaded_md),
         "total_mentions": len(mentions),
         "unique_ids_count": len(first_appearance),
         "mapping": {str(old_id): old_to_new[old_id] for old_id in first_appearance},
+        "unused_mapping": {
+            str(old_id): old_to_new[old_id] for old_id in sorted(registered - cited)
+        },
         "files_without_reference_block": [
             _display_name(path, drafts_dir) for path, _, _, has_block in parsed if not has_block
         ],
@@ -665,7 +713,7 @@ def remap_and_sync(
             report["remapped_ref_lines"] += ref_line_changes
 
     # Prepare literature_index.json transformation in memory
-    new_entries = _transform_index_entries(idx_list, first_appearance, old_to_new, True)
+    new_entries = _transform_index_entries(idx_list, old_to_new)
     if new_entries != idx_list:
         if idx_key is None:
             out_obj: Any = new_entries
@@ -688,7 +736,7 @@ def remap_and_sync(
             if isinstance(row, dict):
                 r = dict(row)
                 gid = r.get("global_id")
-                if isinstance(gid, int) and not isinstance(gid, bool) and gid in old_to_new:
+                if _is_int(gid):
                     new_gid = old_to_new[gid]
                     if new_gid != gid:
                         r["global_id"] = new_gid
@@ -737,7 +785,7 @@ def _resolve_target_files(args: argparse.Namespace) -> List[Path]:
             raise PreflightInputError(
                 f"Specified --drafts-dir does not exist or is not a directory: {d}"
             )
-        for p in sorted(d.glob("**/*.md")):
+        for p in sorted(d.glob("**/*.md"), key=_natural_file_key):
             rp = p.resolve()
             if rp not in seen:
                 seen.add(rp)
@@ -746,7 +794,7 @@ def _resolve_target_files(args: argparse.Namespace) -> List[Path]:
     if not args.files and args.drafts_dir is None:
         default_drafts = Path("drafts")
         if default_drafts.is_dir():
-            target_files.extend(sorted(default_drafts.glob("**/*.md")))
+            target_files.extend(sorted(default_drafts.glob("**/*.md"), key=_natural_file_key))
         final_md = Path("exports/Final_Review.md")
         if not target_files and final_md.is_file():
             target_files.append(final_md)
