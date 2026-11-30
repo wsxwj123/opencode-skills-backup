@@ -69,7 +69,7 @@
 
 ## Stage 5：逐节撰写与摘要 (`/write` + `/abstract`)
 
-> Methods 须在全部 Results 完成后、`/abstract` 前写，以便汇总各 panel `stat_test`。写前 `Read references/writing-templates.md` 与 `references/anti-ai-protocol.md`。
+> **区分写作顺序与成稿合并顺序**：写作顺序上，Methods 须在全部 Results 完成后、`/abstract` 前撰写，以便汇总各 panel `stat_test`（`storyline.json` 建议按写作序将 `methods` 放全部 `results` 后；若按 IMRaD 顺排将 `methods` 放 `results` 前，`prewrite_gate.py` 会自动跳过未写的 `methods` 先写 `results`）。成稿合并顺序由文件名前缀与 `merge_manuscript.py` 按目标刊规范控制（如 IMRaD 刊用 `03_Methods` 排在文中，Nature/Cell/Science 用文末 Methods）。写前 `Read references/writing-templates.md` 与 `references/anti-ai-protocol.md`。
 
 1. **加载与硬门禁**：
    - `python scripts/state_manager.py write-cycle --section [section_id] --token-budget 6000 --tail-lines 80`（续写加 `--include-draft`）。

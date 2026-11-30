@@ -32,7 +32,14 @@ import re
 import subprocess
 import sys
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 PLACEHOLDER_TOKENS = ("CITE_PENDING", "DATA_PENDING", "【待")
+DONE_STATUSES = ("done", "completed", "finalized")
 # 残留未映射新引用键：[@new:slug]（主会话并表后进 .newref_map.json；未在其中 = 未映射）
 NEW_KEY_RE = re.compile(r"\[@(new:[A-Za-z0-9:_\-]+)\]")
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -151,6 +158,43 @@ def section_status_from_progress(root, section):
     return last
 
 
+def _is_done_status(status):
+    return str(status).lower() in DONE_STATUSES
+
+
+def _is_methods_section(section_id):
+    return str(section_id or "").strip().lower().startswith("methods")
+
+
+def _is_results_section(section_id):
+    return str(section_id or "").strip().lower().startswith("results")
+
+
+def resolve_effective_prev(root, order, section):
+    """解析当前节的有效前序节，返回 (prev_id_or_None, skipped_methods)。
+
+    兼容 IMRaD 期刊在 storyline.json 中将 methods* 排在 results* 之前的情形：
+    当正在开启 results* 且紧邻前序节是尚未完成的 methods* 时，向上回溯跳过
+    这些未撰写的 methods* 节，改为严格校验再之前的有效前序节（如 introduction）。
+    对非 results* 节、已完成 methods* 节，或前方无更早有效节的情形，保持原紧邻序。
+    """
+    idx = order.index(section)
+    if idx == 0:
+        return None, []
+    prev_idx = idx - 1
+    if _is_results_section(section):
+        skipped = []
+        probe = prev_idx
+        while probe >= 0 and _is_methods_section(order[probe]):
+            if _is_done_status(section_status_from_progress(root, order[probe])):
+                break
+            skipped.append(order[probe])
+            probe -= 1
+        if skipped and probe >= 0:
+            return order[probe], skipped
+    return order[prev_idx], []
+
+
 def manuscript_files_for_section(root, section):
     """猜测本 section 对应的 manuscript 文件（用于占位符扫描）。
 
@@ -236,35 +280,38 @@ def main():
     else:
         checks.append({"name": "storyline", "ok": True})
 
-    # ---- check 1: 上一节完成 ----
+    # ---- check 1: 上一节完成（IMRaD 下开启 results* 时自动回溯跳过未撰写的 methods*） ----
+    effective_prev = None
+    skipped_methods = []
     if order and section in order:
-        idx = order.index(section)
-        if idx == 0:
+        effective_prev, skipped_methods = resolve_effective_prev(root, order, section)
+        if effective_prev is None:
             checks.append({"name": "prev_section_done", "ok": True, "note": "first section, skip"})
         else:
-            prev = order[idx - 1]
-            status = section_status_from_progress(root, prev)
-            done = str(status).lower() in ("done", "completed", "finalized")
+            status = section_status_from_progress(root, effective_prev)
+            done = _is_done_status(status)
+            entry = {"name": "prev_section_done", "ok": done, "prev": effective_prev}
+            if skipped_methods:
+                entry["skipped_methods"] = skipped_methods
             if done:
-                checks.append({"name": "prev_section_done", "ok": True, "prev": prev})
+                checks.append(entry)
             else:
-                failures.append(f"previous section {prev!r} status={status!r} (need done/completed)")
-                checks.append({"name": "prev_section_done", "ok": False, "prev": prev})
+                failures.append(f"previous section {effective_prev!r} status={status!r} (need done/completed)")
+                checks.append(entry)
     else:
         checks.append({"name": "prev_section_done", "ok": False, "note": "no storyline order"})
 
     # ---- check (硬): 上一节盲检通过并落盘 ----
-    if order and section in order and order.index(section) > 0:
-        prev = order[order.index(section) - 1]
-        pass_path = os.path.join(root, ".review_pass", f"{prev}.json")
+    if effective_prev is not None:
+        pass_path = os.path.join(root, ".review_pass", f"{effective_prev}.json")
         marker = _load_json(pass_path)
         if isinstance(marker, dict) and marker.get("passed") is True:
-            checks.append({"name": "blind_review", "ok": True, "prev": prev})
+            checks.append({"name": "blind_review", "ok": True, "prev": effective_prev})
         else:
             failures.append(
-                f"previous section {prev!r} blind review not passed or marker missing; "
-                f"run: delegate_review.py verify --section {prev}")
-            checks.append({"name": "blind_review", "ok": False, "prev": prev})
+                f"previous section {effective_prev!r} blind review not passed or marker missing; "
+                f"run: delegate_review.py verify --section {effective_prev}")
+            checks.append({"name": "blind_review", "ok": False, "prev": effective_prev})
     else:
         checks.append({"name": "blind_review", "ok": True, "note": "first section, N/A"})
 
@@ -337,8 +384,8 @@ def main():
     # 忘核验 → exit≠0（硬要求10 节边界机械兜底）。prev 按 storyline 顺序取（gsw 无 chapter.sub
     # 算术）；gsw manuscript 文件名不绑 section_id，故 A2 残留扫描对全部 manuscripts/*.md 做
     # （"任何残留未映射新键 = 有节忘并表"，保守 fail-closed，不漏）。
-    if order and section in order and order.index(section) > 0:
-        prev = order[order.index(section) - 1]
+    if effective_prev is not None:
+        prev = effective_prev
         keymap = _load_newref_map(root)
         lit = _load_json(os.path.join(root, "literature_index.json"))
         verified_ids = ({str(e.get("id")) for e in lit
