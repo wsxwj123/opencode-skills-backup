@@ -27,9 +27,12 @@ from build_full_package import (  # noqa: E402
 from rebuttal_rules import (  # noqa: E402
     NO_CHANGE_WORDS,
     configure_utf8_stdio,
+    has_valid_cross_ref,
     is_no_change_text,
     is_pure_rebuttal_no_change,
     is_rebuttal_strategy,
+    is_user_confirmed_deferred,
+    is_user_confirmed_manual,
     normalize_text,
 )
 
@@ -46,11 +49,18 @@ def _norm(s: object) -> str:
     return str(s).strip().lower()
 
 
-def _is_placeholder_text(v: object) -> bool:
+def _is_explicit_ai_placeholder(v: object) -> bool:
     n = _norm(v)
+    return ("待ai" in n) or ("ai_fill_required" in n)
+
+
+def _is_placeholder_text(v: object, *, allow_not_provided: bool = False) -> bool:
+    n = _norm(v)
+    if allow_not_provided and n == "not provided by user":
+        return False
     if n in PLACEHOLDERS:
         return True
-    return ("待ai" in n) or ("ai_fill_required" in n)
+    return _is_explicit_ai_placeholder(n)
 
 
 def _read_json_dict(path: Path, label: str, errors: list[str]) -> dict[str, Any] | None:
@@ -65,8 +75,8 @@ def _read_json_dict(path: Path, label: str, errors: list[str]) -> dict[str, Any]
     return data
 
 
-def _load_units_strict(units_dir: Path, errors: list[str]) -> list[dict[str, Any]]:
-    units: list[dict[str, Any]] = []
+def _load_units_with_paths(units_dir: Path, errors: list[str]) -> list[tuple[Path, dict[str, Any]]]:
+    units: list[tuple[Path, dict[str, Any]]] = []
     for p in sorted(units_dir.glob("*.json")):
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
@@ -82,8 +92,12 @@ def _load_units_strict(units_dir: Path, errors: list[str]) -> list[dict[str, Any
                 f"(no 'unit_id'; not a reviewer-response unit)\n"
             )
             continue
-        units.append(data)
+        units.append((p, data))
     return units
+
+
+def _load_units_strict(units_dir: Path, errors: list[str]) -> list[dict[str, Any]]:
+    return [data for _, data in _load_units_with_paths(units_dir, errors)]
 
 
 def _load_source_units_strict(source_dir: Path, label: str, errors: list[str]) -> list[dict[str, Any]]:
@@ -246,7 +260,8 @@ def main() -> int:
 
     state = _read_json_dict(state_p, "project_state.json", errors)
     index_data = _read_json_dict(index_p, "index.json", errors)
-    units = _load_units_strict(units_dir, errors)
+    unit_entries = _load_units_with_paths(units_dir, errors)
+    units = [data for _, data in unit_entries]
 
     if state is None or index_data is None:
         print("STRICT_GATE: FAIL")
@@ -301,7 +316,16 @@ def main() -> int:
                     if isinstance(item, dict):
                         leaf_ids.append(item.get("unit_id"))
 
-    comment_units = [u for u in units if u.get("section") != "email"]
+    comment_entries = [(p, u) for p, u in unit_entries if u.get("section") != "email"]
+    comment_units = [u for _, u in comment_entries]
+    valid_unit_ids: set[str] = set()
+    for p, u in comment_entries:
+        if p.stem:
+            valid_unit_ids.add(p.stem)
+        raw_uid = u.get("unit_id")
+        if isinstance(raw_uid, str) and raw_uid.strip():
+            valid_unit_ids.add(raw_uid.strip())
+
     if len(leaf_ids) != len(comment_units):
         errors.append(f"TOC leaf count mismatch: toc={len(leaf_ids)}, comment_units={len(comment_units)}")
 
@@ -335,7 +359,7 @@ def main() -> int:
         _check_source_units(s_units_all, "si")
 
     # Link validity & substantive checks
-    for u in comment_units:
+    for unit_path, u in comment_entries:
         uid = u.get("unit_id", "<unknown>")
         links = u.get("links") if isinstance(u.get("links"), dict) else {}
         m_links = links.get("manuscript_unit_ids", [])
@@ -377,18 +401,30 @@ def main() -> int:
         en_nc = is_no_change_text(revised_en_val)
         zh_nc = is_no_change_text(revised_zh_val)
         pure_rebuttal_nc = is_pure_rebuttal_no_change(content)
+        valid_xref = has_valid_cross_ref(
+            u,
+            valid_unit_ids,
+            units=comment_units,
+            self_aliases={unit_path.stem},
+        )
+        confirmed_deferred = is_user_confirmed_deferred(u)
+        confirmed_manual = is_user_confirmed_manual(u)
 
         if not args.allow_placeholder:
-            if _is_placeholder_text(response_en_val):
+            if _is_placeholder_text(response_en_val, allow_not_provided=confirmed_deferred):
                 errors.append(f"Unit {uid} response_en is placeholder/empty")
 
-            if not en_nc and _is_placeholder_text(revised_en_val):
-                errors.append(f"Unit {uid} revised_excerpt_en is placeholder/empty")
-            elif en_nc and not is_rebuttal:
-                errors.append(
-                    f"Unit {uid} revised_excerpt_en is no-change but strategy is {strategy!r} "
-                    f"(only exact rebuttal strategies allowed)"
-                )
+            if valid_xref:
+                if _is_explicit_ai_placeholder(revised_en_val):
+                    errors.append(f"Unit {uid} revised_excerpt_en is placeholder/empty")
+            else:
+                if not en_nc and _is_placeholder_text(revised_en_val, allow_not_provided=confirmed_deferred):
+                    errors.append(f"Unit {uid} revised_excerpt_en is placeholder/empty")
+                elif en_nc and not is_rebuttal:
+                    errors.append(
+                        f"Unit {uid} revised_excerpt_en is no-change but strategy is {strategy!r} "
+                        f"(only exact rebuttal strategies allowed)"
+                    )
 
             ai_fields = [
                 ("reviewer_comment_zh", content.get("reviewer_comment_zh")),
@@ -396,27 +432,39 @@ def main() -> int:
                 ("response_zh", content.get("response_zh")),
             ]
             for field_name, value in ai_fields:
-                if _is_placeholder_text(value):
+                if _is_placeholder_text(value, allow_not_provided=confirmed_deferred):
                     errors.append(f"Unit {uid} {field_name} is placeholder/empty")
 
-            if not zh_nc and _is_placeholder_text(revised_zh_val):
-                errors.append(f"Unit {uid} revised_excerpt_zh is placeholder/empty")
-            elif zh_nc and not is_rebuttal:
-                errors.append(
-                    f"Unit {uid} revised_excerpt_zh is no-change but strategy is {strategy!r} "
-                    f"(only exact rebuttal strategies allowed)"
-                )
+            if valid_xref:
+                if _is_explicit_ai_placeholder(revised_zh_val):
+                    errors.append(f"Unit {uid} revised_excerpt_zh is placeholder/empty")
+            else:
+                if not zh_nc and _is_placeholder_text(revised_zh_val, allow_not_provided=confirmed_deferred):
+                    errors.append(f"Unit {uid} revised_excerpt_zh is placeholder/empty")
+                elif zh_nc and not is_rebuttal:
+                    errors.append(
+                        f"Unit {uid} revised_excerpt_zh is no-change but strategy is {strategy!r} "
+                        f"(only exact rebuttal strategies allowed)"
+                    )
 
-            if en_nc != zh_nc:
-                errors.append(
-                    f"Unit {uid} asymmetric no-change excerpts (revised_excerpt_en vs revised_excerpt_zh)"
-                )
+                if en_nc != zh_nc:
+                    errors.append(
+                        f"Unit {uid} asymmetric no-change excerpts (revised_excerpt_en vs revised_excerpt_zh)"
+                    )
 
             notes_core = content.get("notes_core_zh", [])
             notes_support = content.get("notes_support_zh", [])
-            if not isinstance(notes_core, list) or not notes_core or any(_is_placeholder_text(x) for x in notes_core):
+            if (
+                not isinstance(notes_core, list)
+                or not notes_core
+                or any(_is_placeholder_text(x, allow_not_provided=confirmed_deferred) for x in notes_core)
+            ):
                 errors.append(f"Unit {uid} notes_core_zh is placeholder/empty")
-            if not isinstance(notes_support, list) or not notes_support or any(_is_placeholder_text(x) for x in notes_support):
+            if (
+                not isinstance(notes_support, list)
+                or not notes_support
+                or any(_is_placeholder_text(x, allow_not_provided=confirmed_deferred) for x in notes_support)
+            ):
                 errors.append(f"Unit {uid} notes_support_zh is placeholder/empty")
 
         all_placeholders_or_no_change = PLACEHOLDERS | NO_CHANGE_WORDS
@@ -427,7 +475,7 @@ def main() -> int:
         ):
             errors.append(f"Unit {uid} revised_excerpt_en is identical to original_excerpt_en")
 
-        if excerpt_state == "needs_manual_revision" and not args.allow_placeholder:
+        if excerpt_state == "needs_manual_revision" and not args.allow_placeholder and not confirmed_manual:
             errors.append(f"Unit {uid} excerpt_state=needs_manual_revision (manual revision required)")
 
         atomic_loc = content.get("atomic_location")
@@ -437,7 +485,7 @@ def main() -> int:
             raw_m_uid = atomic_loc.get("manuscript_unit_id")
             m_uid = _norm(raw_m_uid)
             m_sent_idx = atomic_loc.get("manuscript_sentence_index")
-            if not pure_rebuttal_nc:
+            if not (pure_rebuttal_nc or valid_xref or confirmed_manual):
                 if raw_m_uid is None or m_uid in {"", "none"}:
                     errors.append(f"Unit {uid} missing atomic_location.manuscript_unit_id")
                 if m_sent_idx is None:

@@ -14,9 +14,11 @@ if _SCRIPT_DIR not in sys.path:
 
 from rebuttal_rules import (  # noqa: E402
     configure_utf8_stdio,
+    has_valid_cross_ref,
     is_no_change_text,
     is_pure_rebuttal_no_change,
     is_rebuttal_strategy,
+    is_user_confirmed_deferred,
 )
 
 
@@ -26,16 +28,22 @@ def _norm(v: object) -> str:
     return str(v).strip().lower()
 
 
-def _is_placeholder(v: object) -> bool:
+def _is_explicit_ai_placeholder(v: object) -> bool:
+    n = _norm(v)
+    return ("待ai" in n) or ("ai_fill_required" in n)
+
+
+def _is_placeholder(v: object, *, allow_not_provided: bool = False) -> bool:
     n = _norm(v)
     if not n:
         return True
     markers = [
         "待ai",
         "ai_fill_required",
-        "not provided by user",
         "[ai_fill_required]",
     ]
+    if not allow_not_provided:
+        markers.append("not provided by user")
     return any(m in n for m in markers)
 
 
@@ -86,14 +94,30 @@ def main() -> int:
 
     failures: list[str] = []
     units = _load_units_strict(units_dir, failures)
-    for p, unit in units:
-        if unit.get("section") == "email":
-            continue
+    comment_entries = [(p, u) for p, u in units if u.get("section") != "email"]
+    comment_units = [u for _, u in comment_entries]
+    valid_unit_ids: set[str] = set()
+    for p, u in comment_entries:
+        if p.stem:
+            valid_unit_ids.add(p.stem)
+        raw_uid = u.get("unit_id")
+        if isinstance(raw_uid, str) and raw_uid.strip():
+            valid_unit_ids.add(raw_uid.strip())
+
+    for p, unit in comment_entries:
         uid = unit.get("unit_id", p.name)
         content = unit.get("content")
         if not isinstance(content, dict):
             failures.append(f"{uid}: invalid/missing content (must be object)")
             continue
+
+        valid_xref = has_valid_cross_ref(
+            unit,
+            valid_unit_ids,
+            units=comment_units,
+            self_aliases={p.stem},
+        )
+        confirmed_deferred = is_user_confirmed_deferred(unit)
 
         core_scalar = [
             "reviewer_comment_zh",
@@ -102,7 +126,7 @@ def main() -> int:
             "response_en",
         ]
         for k in core_scalar:
-            if _is_placeholder(content.get(k)):
+            if _is_placeholder(content.get(k), allow_not_provided=confirmed_deferred):
                 failures.append(f"{uid}: placeholder in content.{k}")
 
         strategy = content.get("strategy")
@@ -113,33 +137,39 @@ def main() -> int:
         zh_nc = is_no_change_text(zh_val)
         pure_rebuttal_nc = is_pure_rebuttal_no_change(content)
 
-        if not en_nc and _is_placeholder(en_val):
-            failures.append(f"{uid}: placeholder in content.revised_excerpt_en")
-        if not zh_nc and _is_placeholder(zh_val):
-            failures.append(f"{uid}: placeholder in content.revised_excerpt_zh")
+        if valid_xref:
+            if _is_explicit_ai_placeholder(en_val):
+                failures.append(f"{uid}: placeholder in content.revised_excerpt_en")
+            if _is_explicit_ai_placeholder(zh_val):
+                failures.append(f"{uid}: placeholder in content.revised_excerpt_zh")
+        else:
+            if not en_nc and _is_placeholder(en_val, allow_not_provided=confirmed_deferred):
+                failures.append(f"{uid}: placeholder in content.revised_excerpt_en")
+            if not zh_nc and _is_placeholder(zh_val, allow_not_provided=confirmed_deferred):
+                failures.append(f"{uid}: placeholder in content.revised_excerpt_zh")
 
-        if en_nc != zh_nc:
-            failures.append(
-                f"{uid}: asymmetric no-change excerpts between content.revised_excerpt_en and content.revised_excerpt_zh"
-            )
-        elif en_nc and zh_nc and not is_reb:
-            failures.append(
-                f"{uid}: no-change excerpts not allowed for non-rebuttal strategy {strategy!r}"
-            )
+            if en_nc != zh_nc:
+                failures.append(
+                    f"{uid}: asymmetric no-change excerpts between content.revised_excerpt_en and content.revised_excerpt_zh"
+                )
+            elif en_nc and zh_nc and not is_reb:
+                failures.append(
+                    f"{uid}: no-change excerpts not allowed for non-rebuttal strategy {strategy!r}"
+                )
 
         for k in ["notes_core_zh", "notes_support_zh"]:
             arr = content.get(k, [])
             if not isinstance(arr, list) or not arr:
                 failures.append(f"{uid}: missing/empty content.{k}")
                 continue
-            if any(_is_placeholder(x) for x in arr):
+            if any(_is_placeholder(x, allow_not_provided=confirmed_deferred) for x in arr):
                 failures.append(f"{uid}: placeholder in content.{k}")
 
         actions = content.get("modification_actions")
         if not isinstance(actions, list):
             failures.append(f"{uid}: missing/invalid content.modification_actions (must be list)")
         elif not actions:
-            if not pure_rebuttal_nc:
+            if not (pure_rebuttal_nc or valid_xref):
                 failures.append(f"{uid}: missing/empty content.modification_actions")
         else:
             for i, act in enumerate(actions):
@@ -147,7 +177,7 @@ def main() -> int:
                     failures.append(f"{uid}: invalid content.modification_actions[{i}] (must be object)")
                     continue
                 reason = act.get("reason", "")
-                if _is_placeholder(reason):
+                if _is_placeholder(reason, allow_not_provided=confirmed_deferred):
                     failures.append(f"{uid}: placeholder in content.modification_actions[{i}].reason")
 
     if failures:

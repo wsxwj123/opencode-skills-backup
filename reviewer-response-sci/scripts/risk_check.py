@@ -8,7 +8,12 @@ import re
 import sys
 from pathlib import Path
 
-from unit_glob import iter_units
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from rebuttal_rules import configure_utf8_stdio  # noqa: E402
+from unit_glob import iter_units  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Sentence-length and -ing clause helpers
@@ -224,37 +229,66 @@ def _check_structural_repetition(units: list[dict]) -> list[tuple[str, str]]:
     return hits
 
 
+def _stat_grounded_in_text(text: str, match: re.Match[str], cross_check_text: str) -> bool:
+    """Return True iff the matched statistical expression appears in cross_check_text."""
+    if not cross_check_text:
+        return False
+    end = match.end()
+    # Extend across trailing digits so e.g. "p = 0.0001" is not truncated to "p = 0.00".
+    while end < len(text) and text[end].isdigit():
+        end += 1
+    full_val = text[match.start() : end]
+    trailing_guard = r"(?!\d)" if full_val and full_val[-1].isdigit() else ""
+    if re.search(re.escape(full_val) + trailing_guard, cross_check_text, flags=re.IGNORECASE):
+        return True
+    # Also tolerate minor spacing differences around <, =, > (e.g. "p<0.01" vs "p < 0.01").
+    tokens = re.findall(r"[<=>]|[^\s<=>]+", full_val)
+    if not tokens:
+        return False
+    parts: list[str] = []
+    for idx, tok in enumerate(tokens):
+        if idx > 0:
+            prev = tokens[idx - 1]
+            parts.append(r"\s*" if (tok in "<=>" or prev in "<=>") else r"\s+")
+        parts.append(re.escape(tok))
+    flex_pat = "".join(parts) + trailing_guard
+    return bool(re.search(flex_pat, cross_check_text, flags=re.IGNORECASE))
+
+
 def scan_text(text: str, *, skip_ai_style: bool = False, cross_check_text: str = "") -> list[tuple[str, str]]:
     """Scan text for risk patterns.
 
     cross_check_text: when provided, fabricated_statistics hits are suppressed if
-    the same matched substring also appears in cross_check_text (revised_excerpt_en),
-    meaning the statistic is grounded in the actual revision rather than invented.
+    every matched statistical expression also appears in cross_check_text
+    (revised_excerpt_en or original_excerpt_en), meaning the statistic is grounded
+    in the manuscript rather than invented.
     """
     hits: list[tuple[str, str]] = []
     for category, patterns in RISK_PATTERNS.items():
         if skip_ai_style and category in AI_STYLE_CATEGORIES:
             continue
         for pattern in patterns:
-            m = re.search(pattern, text, flags=re.IGNORECASE)
-            if not m:
-                continue
-            # Exempt fabricated_statistics when the same matched value also appears
-            # in revised_excerpt_en — the statistic is being reported faithfully, not invented.
             if category == "fabricated_statistics" and cross_check_text:
-                matched_value = m.group(0)
-                if re.search(re.escape(matched_value), cross_check_text, flags=re.IGNORECASE):
-                    continue  # Grounded in revised excerpt — not fabricated
-            hits.append((category, pattern))
+                matches = list(re.finditer(pattern, text, flags=re.IGNORECASE))
+                if not matches:
+                    continue
+                if all(_stat_grounded_in_text(text, m, cross_check_text) for m in matches):
+                    continue  # All statistics grounded in revised/original excerpt
+                hits.append((category, pattern))
+            else:
+                if re.search(pattern, text, flags=re.IGNORECASE):
+                    hits.append((category, pattern))
     return hits
 
 
 def main() -> int:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Risk phrase checker")
     parser.add_argument("file", nargs="?", help="Path to a single text/HTML file (legacy mode)")
     parser.add_argument("--project-root", default="", help="Scan all units/*.json in a project")
     args = parser.parse_args()
 
+    _HARD = FABRICATION_CATEGORIES | HARD_STYLE_CATEGORIES
     all_hits: list[tuple[str, str, str]] = []  # (source, category, pattern)
 
     if args.project_root:
@@ -270,18 +304,30 @@ def main() -> int:
             is_email = unit.get("section") == "email" or "email" in str(unit.get("unit_id", "")).lower()
             if not is_email:
                 comment_units.append(unit)
-            content = unit.get("content", {})
-            response_en = str(content.get("response_en", ""))
-            revised_en = str(content.get("revised_excerpt_en", ""))
+            uid = unit.get("unit_id", p.name)
+            content = unit.get("content") if isinstance(unit.get("content"), dict) else {}
+            response_en = str(content.get("response_en", "") or "")
+            revised_en = str(content.get("revised_excerpt_en", "") or "")
+            original_en = str(content.get("original_excerpt_en", "") or "")
+            response_zh = str(content.get("response_zh", "") or "")
+            revised_zh = str(content.get("revised_excerpt_zh", "") or "")
+            cross_check_en = "\n".join(x for x in (revised_en, original_en) if x)
             # Fabrication patterns only scan response_en.
-            # Pass revised_en as cross_check: if the same statistic appears in the revision,
-            # it is being reported faithfully and should not be flagged as fabricated.
-            for cat, pat in scan_text(response_en, skip_ai_style=is_email, cross_check_text=revised_en):
-                all_hits.append((unit.get("unit_id", p.name), cat, pat))
+            # Pass revised_en + original_en as cross_check: if the same statistic appears
+            # in either excerpt, it is being reported faithfully and is not fabricated.
+            for cat, pat in scan_text(response_en, skip_ai_style=is_email, cross_check_text=cross_check_en):
+                all_hits.append((uid, cat, pat))
             # AI style + overpromise also scan revised_excerpt (but NOT fabrication categories)
             for cat, pat in scan_text(revised_en, skip_ai_style=is_email):
                 if cat not in FABRICATION_CATEGORIES:
-                    all_hits.append((unit.get("unit_id", p.name), cat, pat))
+                    all_hits.append((uid, cat, pat))
+            # Scan Chinese response/excerpt for WARN-level AI clichés (non-blocking)
+            for zh_text in (response_zh, revised_zh):
+                if not zh_text.strip() or zh_text.strip() in {"无", "N/A", "None"}:
+                    continue
+                for cat, pat in scan_text(zh_text, skip_ai_style=is_email):
+                    if cat not in _HARD:
+                        all_hits.append((uid, cat, pat))
         # Structural repetition check across comment units only
         for cat, msg in _check_structural_repetition(comment_units):
             all_hits.append(("cross-unit", cat, msg))
@@ -300,7 +346,6 @@ def main() -> int:
             all_hits.append(("stdin", cat, pat))
 
     # Separate hard risks (pipeline-blocking) from soft risks (warn-only)
-    _HARD = FABRICATION_CATEGORIES | HARD_STYLE_CATEGORIES
     hard_hits = [(s, c, p) for s, c, p in all_hits if c in _HARD]
     soft_hits = [(s, c, p) for s, c, p in all_hits if c not in _HARD]
 

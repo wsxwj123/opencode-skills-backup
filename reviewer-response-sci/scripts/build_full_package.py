@@ -125,11 +125,41 @@ def read_docx_paragraphs(path: Path | bytes) -> list[dict[str, Any]]:
     return rows
 
 
+# Editor comment block headers (English + Chinese). Editor sits as a top-level
+# node alongside Reviewer #N so editor-only requirements (word count, formatting,
+# ethics/data-availability/COI statements, statistical re-check) are not lost or
+# wrongly merged into a reviewer block.
+EDITOR_BLOCK_PATTERN = (
+    r"(?:Comments?\s+from\s+the\s+Editor|Editor(?:'s)?\s+Comments?|"
+    r"Editor(?:'s)?\s+Requests?|Editorial\s+Comments?|Editor)\s*[:：]|"
+    r"(?:编辑意见|编辑要求|编辑评论|来自编辑的意见|编辑)\s*[:：]"
+)
+
+_INCOMING_EMAIL_BOUNDARY_RE = re.compile(
+    r"(?mi)^[ \t]*(?:"
+    r"Reviewers?'?\s+comments?\s*[:：]?|"
+    r"(?:\d+[.)]\s*)?Reviewer\s*#?\s*\d+\s*[:：]|"
+    r"(?:\d+[.)]\s*)?(?:" + EDITOR_BLOCK_PATTERN + r")"
+    r")"
+)
+_EDITORIAL_SALUTATION_RE = re.compile(
+    r"(?im)^[ \t]*(Dear\s+(?:Dr\.?|Prof\.?|Professor|Authors?|Colleagues?|Mr\.?|Ms\.?|Mrs\.?|"
+    r"Corresponding\s+Author|[A-Za-z][A-Za-z.\- ]{0,40})[^\n]*)"
+)
+
+
 def extract_incoming_email(text: str) -> str:
     """Extract the incoming editorial letter text if present; return '' when absent."""
     m = re.search(r"Response Letter\n(.*?)\n\nReviewers' comments:", text, re.S)
     if m:
         return m.group(1).strip()
+
+    b_match = _INCOMING_EMAIL_BOUNDARY_RE.search(text)
+    preamble = text[: b_match.start()] if b_match else ""
+    if preamble.strip():
+        dear_m = _EDITORIAL_SALUTATION_RE.search(preamble)
+        if dear_m:
+            return preamble[dear_m.start(1) :].strip()
     return ""
 
 
@@ -144,21 +174,11 @@ def extract_email(text: str) -> str:
     if incoming:
         return incoming
     return (
+        "[TODO: replace with authored cover letter]\n\n"
         "Dear Editor and Reviewers,\n\n"
         "Thank you for your constructive comments. We revised the manuscript point by point and addressed each concern below.\n\n"
         "Sincerely,\nThe Authors"
     )
-
-
-# Editor comment block headers (English + Chinese). Editor sits as a top-level
-# node alongside Reviewer #N so editor-only requirements (word count, formatting,
-# ethics/data-availability/COI statements, statistical re-check) are not lost or
-# wrongly merged into a reviewer block.
-EDITOR_BLOCK_PATTERN = (
-    r"(?:Comments?\s+from\s+the\s+Editor|Editor(?:'s)?\s+Comments?|"
-    r"Editor(?:'s)?\s+Requests?|Editorial\s+Comments?|Editor)\s*[:：]|"
-    r"(?:编辑意见|编辑要求|编辑评论|来自编辑的意见|编辑)\s*[:：]"
-)
 
 
 def normalize_block_label(raw: str) -> str:
