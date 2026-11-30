@@ -43,10 +43,27 @@ REQUIRED_LINK_KEYS = ["anchors", "manuscript_unit_ids", "si_unit_ids"]
 PLACEHOLDERS = {"", "not provided by user", "[ai_fill_required] response to reviewer in english.", "[ai_fill_required] revised manuscript/si text in english."}
 
 
+_DEFERRED_HINT = (
+    " (contains 'Not provided by user'; "
+    "set status.user_confirmed_deferred=true only after explicit user confirmation)"
+)
+_MANUAL_HINT = "; set status.user_confirmed_manual=true only after explicit user confirmation"
+
+
 def _norm(s: object) -> str:
     if s is None:
         return ""
     return str(s).strip().lower()
+
+
+def _is_not_provided_text(v: object) -> bool:
+    return _norm(v) == "not provided by user"
+
+
+def _deferred_hint(v: object, *, confirmed_deferred: bool) -> str:
+    if not confirmed_deferred and _is_not_provided_text(v):
+        return _DEFERRED_HINT
+    return ""
 
 
 def _is_explicit_ai_placeholder(v: object) -> bool:
@@ -412,14 +429,16 @@ def main() -> int:
 
         if not args.allow_placeholder:
             if _is_placeholder_text(response_en_val, allow_not_provided=confirmed_deferred):
-                errors.append(f"Unit {uid} response_en is placeholder/empty")
+                hint = _deferred_hint(response_en_val, confirmed_deferred=confirmed_deferred)
+                errors.append(f"Unit {uid} response_en is placeholder/empty{hint}")
 
             if valid_xref:
                 if _is_explicit_ai_placeholder(revised_en_val):
                     errors.append(f"Unit {uid} revised_excerpt_en is placeholder/empty")
             else:
                 if not en_nc and _is_placeholder_text(revised_en_val, allow_not_provided=confirmed_deferred):
-                    errors.append(f"Unit {uid} revised_excerpt_en is placeholder/empty")
+                    hint = _deferred_hint(revised_en_val, confirmed_deferred=confirmed_deferred)
+                    errors.append(f"Unit {uid} revised_excerpt_en is placeholder/empty{hint}")
                 elif en_nc and not is_rebuttal:
                     errors.append(
                         f"Unit {uid} revised_excerpt_en is no-change but strategy is {strategy!r} "
@@ -433,14 +452,16 @@ def main() -> int:
             ]
             for field_name, value in ai_fields:
                 if _is_placeholder_text(value, allow_not_provided=confirmed_deferred):
-                    errors.append(f"Unit {uid} {field_name} is placeholder/empty")
+                    hint = _deferred_hint(value, confirmed_deferred=confirmed_deferred)
+                    errors.append(f"Unit {uid} {field_name} is placeholder/empty{hint}")
 
             if valid_xref:
                 if _is_explicit_ai_placeholder(revised_zh_val):
                     errors.append(f"Unit {uid} revised_excerpt_zh is placeholder/empty")
             else:
                 if not zh_nc and _is_placeholder_text(revised_zh_val, allow_not_provided=confirmed_deferred):
-                    errors.append(f"Unit {uid} revised_excerpt_zh is placeholder/empty")
+                    hint = _deferred_hint(revised_zh_val, confirmed_deferred=confirmed_deferred)
+                    errors.append(f"Unit {uid} revised_excerpt_zh is placeholder/empty{hint}")
                 elif zh_nc and not is_rebuttal:
                     errors.append(
                         f"Unit {uid} revised_excerpt_zh is no-change but strategy is {strategy!r} "
@@ -459,13 +480,17 @@ def main() -> int:
                 or not notes_core
                 or any(_is_placeholder_text(x, allow_not_provided=confirmed_deferred) for x in notes_core)
             ):
-                errors.append(f"Unit {uid} notes_core_zh is placeholder/empty")
+                has_np = isinstance(notes_core, list) and any(_is_not_provided_text(x) for x in notes_core)
+                hint = _DEFERRED_HINT if (not confirmed_deferred and has_np) else ""
+                errors.append(f"Unit {uid} notes_core_zh is placeholder/empty{hint}")
             if (
                 not isinstance(notes_support, list)
                 or not notes_support
                 or any(_is_placeholder_text(x, allow_not_provided=confirmed_deferred) for x in notes_support)
             ):
-                errors.append(f"Unit {uid} notes_support_zh is placeholder/empty")
+                has_np = isinstance(notes_support, list) and any(_is_not_provided_text(x) for x in notes_support)
+                hint = _DEFERRED_HINT if (not confirmed_deferred and has_np) else ""
+                errors.append(f"Unit {uid} notes_support_zh is placeholder/empty{hint}")
 
         all_placeholders_or_no_change = PLACEHOLDERS | NO_CHANGE_WORDS
         if (
@@ -476,7 +501,9 @@ def main() -> int:
             errors.append(f"Unit {uid} revised_excerpt_en is identical to original_excerpt_en")
 
         if excerpt_state == "needs_manual_revision" and not args.allow_placeholder and not confirmed_manual:
-            errors.append(f"Unit {uid} excerpt_state=needs_manual_revision (manual revision required)")
+            errors.append(
+                f"Unit {uid} excerpt_state=needs_manual_revision (manual revision required{_MANUAL_HINT})"
+            )
 
         atomic_loc = content.get("atomic_location")
         if not isinstance(atomic_loc, dict):

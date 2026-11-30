@@ -255,13 +255,82 @@ def _stat_grounded_in_text(text: str, match: re.Match[str], cross_check_text: st
     return bool(re.search(flex_pat, cross_check_text, flags=re.IGNORECASE))
 
 
+_REVIEWER_QUOTE_CONTEXT_RE = re.compile(
+    r"\b(?:reviewers?(?:'s)?|referees?(?:'s)?|editors?(?:'s)?|comments?|"
+    r"asked|noted|suggested|raised|pointed\s+out|stated|wrote|"
+    r"mentioned|observed|remarked|questioned|queried)\b",
+    re.IGNORECASE,
+)
+_POST_QUOTE_ATTRIBUTION_RE = re.compile(
+    r"^\s*,?\s*(?:as\s+)?(?:the\s+)?(?:reviewer|referee|editor)\b",
+    re.IGNORECASE,
+)
+_EN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9'-]*")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_ABBREV_DOT_RE = re.compile(
+    r"\b(Fig|fig|No|no|vs|Vol|vol|et al|e\.g|i\.e|cf|Dr|Prof|Mr|Mrs|Ms|Jr|Sr|etc)\."
+)
+
+
+def _is_reviewer_quote_context(text: str, match: re.Match[str]) -> bool:
+    """Return True iff match is a 2-8 English word quote inside an explicit
+    reviewer/referee/editor attribution context in the same sentence.
+    """
+    inner = match.group(0).strip('"\u201c\u201d').strip()
+    if not inner or _CJK_RE.search(inner):
+        return False
+    words = _EN_WORD_RE.findall(inner)
+    if not (2 <= len(words) <= 8):
+        return False
+
+    prefix_raw = text[max(0, match.start() - 160) : match.start()]
+    prefix_safe = _ABBREV_DOT_RE.sub(r"\1<DOT>", prefix_raw)
+    sent_parts = re.split(r"(?<=[.!?])\s+|\n", prefix_safe)
+    same_sent_prefix = (sent_parts[-1] if sent_parts else prefix_safe).replace("<DOT>", ".")
+    if _REVIEWER_QUOTE_CONTEXT_RE.search(same_sent_prefix):
+        return True
+
+    suffix_raw = text[match.end() : min(len(text), match.end() + 80)]
+    suffix_safe = _ABBREV_DOT_RE.sub(r"\1<DOT>", suffix_raw)
+    same_sent_suffix = re.split(r"[.!?\n]", suffix_safe, maxsplit=1)[0].replace("<DOT>", ".")
+    if _POST_QUOTE_ATTRIBUTION_RE.search(same_sent_suffix):
+        return True
+    return False
+
+
+def _collect_strings(obj: object, out: list[str]) -> None:
+    if isinstance(obj, str):
+        s = obj.strip()
+        if s:
+            out.append(s)
+    elif isinstance(obj, list):
+        for item in obj:
+            _collect_strings(item, out)
+    elif isinstance(obj, dict):
+        for val in obj.values():
+            _collect_strings(val, out)
+
+
+def _extract_unit_evidence_text(unit: dict, content: dict) -> str:
+    parts: list[str] = []
+    for source in (
+        content.get("evidence"),
+        content.get("evidence_notes"),
+        unit.get("evidence"),
+        unit.get("evidence_notes"),
+    ):
+        _collect_strings(source, parts)
+    return "\n".join(parts)
+
+
 def scan_text(text: str, *, skip_ai_style: bool = False, cross_check_text: str = "") -> list[tuple[str, str]]:
     """Scan text for risk patterns.
 
     cross_check_text: when provided, fabricated_statistics hits are suppressed if
     every matched statistical expression also appears in cross_check_text
-    (revised_excerpt_en or original_excerpt_en), meaning the statistic is grounded
-    in the manuscript rather than invented.
+    (revised_excerpt_en, original_excerpt_en, or unit evidence), meaning the
+    statistic is grounded in the manuscript or provided evidence rather than
+    invented.
     """
     hits: list[tuple[str, str]] = []
     for category, patterns in RISK_PATTERNS.items():
@@ -273,7 +342,14 @@ def scan_text(text: str, *, skip_ai_style: bool = False, cross_check_text: str =
                 if not matches:
                     continue
                 if all(_stat_grounded_in_text(text, m, cross_check_text) for m in matches):
-                    continue  # All statistics grounded in revised/original excerpt
+                    continue  # All statistics grounded in revised/original excerpt or evidence
+                hits.append((category, pattern))
+            elif category == "ai_scare_quote":
+                matches = list(re.finditer(pattern, text, flags=re.IGNORECASE))
+                if not matches:
+                    continue
+                if all(_is_reviewer_quote_context(text, m) for m in matches):
+                    continue  # Short English quote inside explicit reviewer-attribution context
                 hits.append((category, pattern))
             else:
                 if re.search(pattern, text, flags=re.IGNORECASE):
@@ -311,10 +387,11 @@ def main() -> int:
             original_en = str(content.get("original_excerpt_en", "") or "")
             response_zh = str(content.get("response_zh", "") or "")
             revised_zh = str(content.get("revised_excerpt_zh", "") or "")
-            cross_check_en = "\n".join(x for x in (revised_en, original_en) if x)
+            evidence_text = _extract_unit_evidence_text(unit, content)
+            cross_check_en = "\n".join(x for x in (revised_en, original_en, evidence_text) if x)
             # Fabrication patterns only scan response_en.
-            # Pass revised_en + original_en as cross_check: if the same statistic appears
-            # in either excerpt, it is being reported faithfully and is not fabricated.
+            # Pass revised_en + original_en + unit evidence as cross_check: if the same
+            # statistic appears in any of them, it is reported faithfully and not fabricated.
             for cat, pat in scan_text(response_en, skip_ai_style=is_email, cross_check_text=cross_check_en):
                 all_hits.append((uid, cat, pat))
             # AI style + overpromise also scan revised_excerpt (but NOT fabrication categories)

@@ -144,7 +144,17 @@
       "properties": {
         "response_state": { "type": "string", "enum": ["draft", "final"] },
         "excerpt_state": { "type": "string", "enum": ["draft", "final", "missing", "needs_manual_revision"] },
-        "notes_state": { "type": "string", "enum": ["draft", "final"] }
+        "notes_state": { "type": "string", "enum": ["draft", "final"] },
+        "user_confirmed_deferred": {
+          "type": "boolean",
+          "default": false,
+          "description": "Explicit unlock for 'Not provided by user' placeholders; set to true ONLY after explicit user confirmation to defer missing data/text, never automatically by AI."
+        },
+        "user_confirmed_manual": {
+          "type": "boolean",
+          "default": false,
+          "description": "Explicit unlock for excerpt_state='needs_manual_revision' (and missing atomic_location); set to true ONLY after explicit user confirmation for manual manuscript revision, never automatically by AI."
+        }
       }
     }
   }
