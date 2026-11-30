@@ -22,7 +22,7 @@
 | `exports/author_contributions.md` | **强制** | 完整 14 类 CRediT 逐条认领，未覆盖类标 `N/A` 并说明原因 |
 | `exports/coi_statement.md` | **强制** | 无则写 `"The authors declare no competing interests."` |
 | `exports/funding.md` | **强制** | 无则写 `"This work received no specific external funding."` |
-| `exports/data_availability.md` | **强制** | 无原始数据写 `"Data sharing not applicable — no new datasets were generated or analysed."`；systematic 写提取表获取方式 |
+| `exports/data_availability.md` | **强制** | 无原始数据写 `"Data sharing not applicable, because no new datasets were generated or analysed in this review."`；systematic 写提取表获取方式 |
 | `exports/keywords.md` | **强制** | 3–6 个，不照抄标题词，医学刊优先 MeSH |
 | `exports/acknowledgements.md` / ORCID | **询问** | 向用户索取；未提供显式标 `N/A` / `ORCID: not provided`，不留空 |
 | `exports/highlights.md` / `suggested_reviewers.md` | **按目标刊** | Highlights 3–5 条（≤85 字符）；推荐审稿人逐一核 COI 回避（近 3 年无共著/共基金/非同单位/非师生关系），**严禁伪造邮箱** |

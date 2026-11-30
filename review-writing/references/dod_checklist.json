@@ -233,7 +233,7 @@
         {
           "id": "S2",
           "name": "COI / Funding / DAS 非空",
-          "check": "COI、Funding、Data Availability 三段均非空：无利益冲突写 'The authors declare no competing interests.'；无资助写 'This work received no specific external funding.'；综述无原始数据写明 'Data sharing not applicable — no datasets were generated.' 不留白"
+          "check": "COI、Funding、Data Availability 三段均非空：无利益冲突写 'The authors declare no competing interests.'；无资助写 'This work received no specific external funding.'；综述无原始数据写明 'Data sharing not applicable, because no new datasets were generated or analyzed in this review.' 不留白"
         },
         {
           "id": "S3",
