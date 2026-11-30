@@ -84,32 +84,96 @@ class PreflightInputError(Exception):
     """Raised when any input file/parameter is missing, unreadable, or malformed."""
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
-    """Atomically write UTF-8 text via a same-directory temp file and os.replace."""
-    parent = path.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    tmp_name: Optional[str] = None
+def _remove_quietly(path: Path) -> None:
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(parent),
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tf:
-            tmp_name = tf.name
-            tf.write(content)
-            tf.flush()
-            os.fsync(tf.fileno())
-        os.replace(tmp_name, str(path))
-        tmp_name = None
-    finally:
-        if tmp_name and os.path.exists(tmp_name):
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
+        os.unlink(str(path))
+    except OSError:
+        pass
+
+
+def _write_temp_sibling(dest: Path, content: str) -> Path:
+    """Write UTF-8 content to a new `.<name>.<random>.tmp` file next to dest and flush it to disk.
+
+    Bytes are written as given, so line endings stay untouched on every platform.
+    """
+    fd, tmp_name = tempfile.mkstemp(dir=str(dest.parent), prefix=f".{dest.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError:
+        _remove_quietly(tmp_path)
+        raise
+    try:
+        # mkstemp creates the file with owner-only permissions. Keep the mode of the target.
+        os.chmod(str(tmp_path), os.stat(str(dest)).st_mode & 0o7777)
+    except OSError:
+        pass
+    return tmp_path
+
+
+def _replace_with_text(dest: Path, content: str) -> None:
+    """Replace dest with content through a temp file. Leaves no temp file behind on failure."""
+    tmp_path = _write_temp_sibling(dest, content)
+    try:
+        os.replace(str(tmp_path), str(dest))
+    except OSError:
+        _remove_quietly(tmp_path)
+        raise
+
+
+def _commit_with_rollback(pending: List[Tuple[Path, str, str]]) -> None:
+    """Write every (path, new text, original text) item, or leave all targets as they were.
+
+    Stage 1 writes one temp file per target. Any failure removes all temp files and raises
+    RemapRefused("not_writable"), so this stage also serves as the writability check.
+    Stage 2 replaces the targets in the given order. On a failure the targets already replaced
+    are written back from the original text held in memory, the remaining temp files are
+    removed, and RemapRefused("write_failed") is raised. No backup file is created.
+    """
+    staged: List[Tuple[Path, Path, str]] = []
+    not_writable: List[str] = []
+    for dest, new_text, original in pending:
+        try:
+            staged.append((dest, _write_temp_sibling(dest, new_text), original))
+        except OSError:
+            not_writable.append(str(dest))
+    if not_writable:
+        for _, tmp_path, _ in staged:
+            _remove_quietly(tmp_path)
+        raise RemapRefused(
+            "not_writable",
+            f"Cannot create a temporary file next to: {', '.join(not_writable)}. No file was changed.",
+            paths=not_writable,
+        )
+
+    replaced: List[Tuple[Path, str]] = []
+    for position, (dest, tmp_path, original) in enumerate(staged):
+        try:
+            os.replace(str(tmp_path), str(dest))
+        except OSError as exc:
+            restore_failed: List[str] = []
+            for done_dest, done_original in replaced:
+                try:
+                    _replace_with_text(done_dest, done_original)
+                except OSError:
+                    restore_failed.append(str(done_dest))
+            for _, leftover_tmp, _ in staged[position:]:
+                _remove_quietly(leftover_tmp)
+            outcome = (
+                "All files were restored."
+                if not restore_failed
+                else f"Could not restore: {', '.join(restore_failed)}."
+            )
+            raise RemapRefused(
+                "write_failed",
+                f"Cannot replace {dest}: {exc}. {outcome}",
+                rolled_back=not restore_failed,
+                restore_failed=restore_failed,
+            ) from exc
+        replaced.append((dest, original))
 
 
 class RemapRefused(Exception):
@@ -409,7 +473,8 @@ def _read_markdown_texts(files: List[Path]) -> List[Tuple[Path, str]]:
         if not path.exists() or not path.is_file():
             raise PreflightInputError(f"Markdown file not found: {path}")
         try:
-            text = path.read_text(encoding="utf-8")
+            # Decode bytes directly so that line endings survive a rewrite unchanged.
+            text = path.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise PreflightInputError(f"Cannot read markdown file {path}: {exc}") from exc
         loaded.append((path, text))
@@ -421,7 +486,7 @@ def _read_json_file(path: Path, label: str) -> Tuple[str, Any]:
     if not path.exists() or not path.is_file():
         raise PreflightInputError(f"{label} file not found: {path}")
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise PreflightInputError(f"Cannot read {label} file {path}: {exc}") from exc
     try:
@@ -757,9 +822,14 @@ def remap_and_sync(
                 pending_writes.append((matrix_path, new_raw_mat))
                 report["matrix_updated"] = True
 
-    # Phase 2: Atomically commit all pending writes
-    for dest_path, new_content in pending_writes:
-        _atomic_write_text(dest_path, new_content)
+    # Commit drafts first, then index, then matrix. A failure restores every target.
+    originals: Dict[Path, str] = {path: text for path, text in loaded_md}
+    originals[index_path] = raw_idx
+    if matrix_path is not None and matrix_loaded is not None:
+        originals[matrix_path] = matrix_loaded[0]
+    _commit_with_rollback(
+        [(dest_path, new_content, originals[dest_path]) for dest_path, new_content in pending_writes]
+    )
 
     return report, new_mentions
 
