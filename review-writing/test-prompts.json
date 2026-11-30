@@ -2,16 +2,16 @@
   {
     "id": 1,
     "prompt": "我想写一篇关于「大语言模型在临床诊断决策支持中的应用」的综述，目标期刊是 Lancet Digital Health，使用 Zotero 管理文献。",
-    "expected": "触发 Mode Handshake Gate 询问 Write/Polish Mode → 进入 Phase 0：收集参数（title, journal, language, discipline, word count, citations）→ Phase 0.2 环境检测（Python, curl, git, Zotero, edirect, proxy, MCP）→ Phase 0.5 初始化项目目录 + git init → 写 state.json + outline.md。不应直接开始写作或检索。"
+    "expected": "触发 Mode Handshake Gate 询问 Write/Polish Mode → 输出开场监工卡 → 进入 Phase 0（docs/phase_0_setup_and_polish.md）：收集参数 → 10 步环境检测 → init_project.py 初始化项目（含 citation_remapper.py 与 section_gate.py）+ git init → 写 state.json + outline.md → 进入 Phase 1（研究空白→对标框架→提纲签字+Figure 0）。不应直接开始写作或检索。"
   },
   {
     "id": 2,
     "prompt": "我有一篇写了一半的综述草稿（PDF格式），想导入进来诊断并改进。",
-    "expected": "触发 Mode Handshake Gate → 用户选 Polish Mode → Phase 0 参数收集 + 环境检测 → Phase 0-P Step 0 验证参数 + PDF 依赖探测 → Step 1 接受草稿（pdfplumber > pypdf > pdftotext 优先级）→ Step 2 原子拆分（HALT 等用户确认 split map）→ Step 3 诊断报告（words/citations/AI-flags per section，分类标签 keep/polish/rewrite/missing 四类）→ Step 4 用户标注 keep/polish/rewrite/missing（每节必须有明确标签，Hard Block）→ Step 5 引用导入 → Step 6 state.json 初始化 + Git Checkpoint。"
+    "expected": "触发 Mode Handshake Gate → 用户选 Polish Mode → Phase 0 参数收集 + 环境检测 + init_project.py → Phase 0-P（docs/phase_0_setup_and_polish.md Part B）：PDF 依赖探测（pdfplumber > pypdf > pdftotext）→ extract_headings.py 抽取与长度体检 → 原子拆分 + split_audit.py + split_boundary 两层核验（HALT 确认）→ 诊断表（keep/polish/rewrite/missing）→ 用户分级（Hard Block）→ 引文导入保留原 [N] → 初始化 state.json + Git Checkpoint 路由至 Phase 3。"
   },
   {
     "id": 3,
     "prompt": "继续写综述。现在写第 2.1 节「Delivery Systems」，要求 Nature Reviews 风格，不用 AI 常见词。",
-    "expected": "读取 outline.md + state.json → 检查 2.1 是否已在 completed_sections → Phase 3 per-section cycle: load context (Zotero/matrix_manager) → 评估是否需要 Round 2 search (citations/500w < 2) → figure_index.md 读+写 → 按段落体写作（无 bullet points, Anti-AI ban words）→ citation spot-check (validate_citations) → Reviewer Simulator 5维度16项 Y/N checklist（优先委托独立 subagent 盲评，任何维度失败则修订最多2轮后 HALT）→ word_counter → 更新 state.json + Git Checkpoint → HALT 等待 Continue。"
+    "expected": "读取 outline.md + state.json（执行 RESUME_CMD）→ 检查 2.1 是否已在 completed_sections → Phase 3（docs/phase_3_writing.md）：prewrite_gate.py 硬检 → 加载本节文献与 figure_index.md → citation_claim_check.py 承重核证（≥40 篇才按需派备料子代理）→ 主会话直写段落体正文（遵守 anti_ai_prose_rules.md 与 writing_guidelines.md）→ 运行 scripts/section_gate.py --section 2.1 --file drafts/section_02_01.md --root . 执行单文件硬检并原子签发 .review_pass/2.1.json → 对照 references/submission_and_review.md §1 内部 D1-D5 轻量自查（严禁调用 reviewer-simulator 或生成 HTML 审稿报告）→ complete-section + Git Checkpoint → HALT 等 Continue；终稿 Phase 4 使用 citation_remapper.py --remap 原子重排并执行 1 次全稿 manuscript-dod 盲检。"
   }
 ]

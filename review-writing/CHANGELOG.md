@@ -1,5 +1,9 @@
 # Changelog - Review Writing Skill
 
+## [2.39.0] - 2026-11-30
+
+第二十九轮（option3-streamline，脚本确定性加固 + 5 阶段精简，版本 2.39.0）：加固 `scripts/citation_remapper.py`（UTF-8 防护、两阶段原子写盘零撕裂、互斥参数/断号 JSON 与幂等）；新增 `scripts/section_gate.py`（隔离临时工作区单文件四联硬检 + 占位符扫描，默认 `--min-words 100`，通过原子签发 `.review_pass/<section>.json`，失败强制原子删旧标记，参数/环境错 exit 2 不碰标记）；`scripts/init_project.py` `REQUIRED_SCRIPTS` 增补二者。文档 `docs/` 9→5（Phase 2.8 参数化并入 Phase 1 `Figure 0`；Phase 3 主会话直写 + `section_gate.py`；Phase 4 编译前接入 `citation_remapper.py --remap`、候选表直呈 xref 与 1 次全稿统一 `manuscript-dod` 盲检禁传 `--section`），`references/` 19→10（保留 `writing_guidelines.md`、`anti_ai_prose_rules.md` 与 `dod_checklist.json` 不动），`SKILL.md` 压至 ≤18 KB，修复 `test-prompts.json` 第 3 条旧冲突。
+
 ## [2.38.0] - 2026-10-22
 
 第二十八轮（anti-ai-dedupe，去 AI 文档瘦身，版本 2.38.0）：`references/writing_guidelines.md` 删掉已由 `references/anti_ai_prose_rules.md` 接管的规则句。英文与中文 Structure Ban 的比喻规则句换成指向真源第一节第 6 条的指针，比喻举例保留；英文与中文 Rhythm 删去连续 3 句同长或同式的半句，数值保留；Synonym cycling 整行改写为 Terminology 指针行，指向第一节第 4 条与第四节第 3 条，TME 例保留。Deep Rewriting 的 Lexical 与 Syntactic 两行与真源冲突，改为术语固定、非术语用常用词，以及用主动语态并把被动控制在 Voice 目标内。脚本不动。
