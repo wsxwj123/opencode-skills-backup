@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,18 @@ from typing import Any
 PLACEHOLDERS = ("CITE_PENDING", "DATA_PENDING", "【待")
 REQUIRED_SUBSCRIPTS = ("consistency_mapper.py", "humanizer_zh.py", "word_counter.py")
 CORE_SUBSCRIPTS = ("humanizer_zh.py", "word_counter.py")
+
+_SAFE_SECTION_RE = re.compile(r"^[0-9A-Za-z_\u4e00-\u9fff][0-9A-Za-z_\u4e00-\u9fff.\-]{0,127}$")
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -135,10 +148,66 @@ def _remove_stale_marker(marker_path: Path) -> bool:
     return False
 
 
+def _validate_section_id(raw: str) -> str:
+    """校验自定义 --section 安全标识符，拒绝路径穿越、非法字符与 Windows 保留名。"""
+    if not isinstance(raw, str) or not raw or raw != raw.strip():
+        raise EnvError(f"--section 非法（不能为空或含首尾空白）：{raw!r}")
+    if (
+        ".." in raw
+        or "/" in raw
+        or "\\" in raw
+        or ":" in raw
+        or "\x00" in raw
+        or raw.startswith(".")
+        or raw.endswith(".")
+    ):
+        raise EnvError(f"--section 含非法路径字符：{raw!r}")
+    if not _SAFE_SECTION_RE.fullmatch(raw):
+        raise EnvError(
+            f"--section 须符合安全标识符格式（中英文、数字、下划线、连字符、单点，长度 1–128）：{raw!r}"
+        )
+    base_name = raw.split(".", 1)[0].upper()
+    if base_name in _WINDOWS_RESERVED_NAMES:
+        raise EnvError(f"--section 不允许使用 Windows 保留名：{raw!r}")
+    return raw
+
+
+def _resolve_custom_section_file(sections_dir: Path, section_id: str) -> Path:
+    """唯一匹配 sections/<section_id>.md 或 sections/<section_id>_*.md；缺失或歧义均抛出 EnvError。"""
+    exact = sections_dir / f"{section_id}.md"
+    prefixed = sorted(p for p in sections_dir.glob(f"{section_id}_*.md") if p.is_file())
+    matches: list[Path] = []
+    if exact.is_file():
+        matches.append(exact)
+    for cand in prefixed:
+        if cand != exact:
+            matches.append(cand)
+    if not matches:
+        raise EnvError(
+            f"未在 {sections_dir} 下找到 {section_id}.md 或 {section_id}_*.md 文件"
+        )
+    if len(matches) > 1:
+        names = ", ".join(p.name for p in matches)
+        raise EnvError(
+            f"sections/ 下匹配到多个 {section_id} 章节文件（歧义）：{names}"
+        )
+    target = matches[0]
+    if target.resolve().parent != sections_dir.resolve():
+        raise EnvError(f"章节文件路径越界：{target}")
+    return target
+
+
 def _validate_environment(
-    root: Path, scope: str, min_words: int, *, skip_consistency: bool = False
+    root: Path,
+    scope: str,
+    min_words: int,
+    *,
+    skip_consistency: bool = False,
+    section: str | None = None,
 ) -> tuple[Path, Path | None, dict[str, Path], Path | None]:
-    if scope not in ("P3_1", "all"):
+    if section is not None:
+        section = _validate_section_id(section)
+    elif scope not in ("P3_1", "all"):
         raise EnvError(f"--scope 非法：{scope!r}（仅允许 P3_1 或 all）")
     if min_words < 1:
         raise EnvError(f"--min-words 须为正整数（>= 1），实际：{min_words}")
@@ -164,6 +233,10 @@ def _validate_environment(
     needed = CORE_SUBSCRIPTS if skip_consistency else REQUIRED_SUBSCRIPTS
     subscripts = {name: _resolve_subscript(name, root) for name in needed}
 
+    if section is not None:
+        target_path = _resolve_custom_section_file(sections_dir, section)
+        return sections_dir, cmap_path, subscripts, target_path
+
     p3_1_matches = sorted(
         p for p in sections_dir.glob("P3_1_*.md") if p.is_file()
     )
@@ -175,11 +248,203 @@ def _validate_environment(
     return sections_dir, cmap_path, subscripts, p3_1_path
 
 
-def run_gate(root: Path, scope: str, min_words: int) -> tuple[int, dict[str, Any]]:
-    skip_consistency = _v_rules_off(root)
-    sections_dir, cmap_path, subscripts, p3_1_path = _validate_environment(
-        root, scope, min_words, skip_consistency=skip_consistency
+def _run_custom_section_gate(
+    root: Path,
+    section_id: str,
+    min_words: int,
+    skip_consistency: bool,
+    sections_dir: Path,
+    cmap_path: Path | None,
+    subscripts: dict[str, Path],
+    target_path: Path,
+) -> tuple[int, dict[str, Any]]:
+    review_pass_dir = root / ".review_pass"
+    marker_path = review_pass_dir / f"{section_id}.json"
+    if marker_path.resolve().parent != review_pass_dir.resolve():
+        raise EnvError(f"标记文件路径越界：{marker_path}")
+
+    checks: list[dict[str, Any]] = []
+    failures: list[dict[str, str]] = []
+    word_count = 0
+
+    # Check 1: section_word_count
+    wc_proc = _run_py(subscripts["word_counter.py"], ["count", str(target_path)])
+    if wc_proc.returncode != 0:
+        raise EnvError(
+            f"word_counter.py count 返回异常 rc={wc_proc.returncode}：{wc_proc.stderr.strip()}"
+        )
+    raw_count = (wc_proc.stdout or "").strip()
+    try:
+        word_count = int(raw_count)
+    except ValueError as exc:
+        raise EnvError(
+            f"word_counter.py count 输出无法解析为整数：{raw_count!r}"
+        ) from exc
+    if word_count < min_words:
+        checks.append({"name": "section_word_count", "ok": False, "rc": 1})
+        failures.append(
+            {
+                "check": "section_word_count",
+                "code": "below_min_words",
+                "message": f"{target_path.name} 字数 {word_count} 低于最低阈值 {min_words}",
+            }
+        )
+    else:
+        checks.append({"name": "section_word_count", "ok": True, "rc": 0})
+
+    # Check 2: consistency_phase3 (skipped when HRCK-V-RULES is disabled)
+    if skip_consistency:
+        checks.append(
+            {
+                "name": "consistency_phase3",
+                "ok": True,
+                "rc": 0,
+                "skipped": True,
+                "reason": "v_rules_disabled",
+            }
+        )
+    else:
+        assert cmap_path is not None
+        cm_proc = _run_py(
+            subscripts["consistency_mapper.py"],
+            ["--path", str(cmap_path), "validate", "--phase", "3"],
+        )
+        if cm_proc.returncode == 2:
+            raise EnvError(
+                f"consistency_mapper.py validate --phase 3 环境错误：{cm_proc.stderr.strip()}"
+            )
+        if cm_proc.returncode != 0:
+            checks.append(
+                {"name": "consistency_phase3", "ok": False, "rc": cm_proc.returncode}
+            )
+            detail = (cm_proc.stderr or cm_proc.stdout or "").strip()[:300]
+            failures.append(
+                {
+                    "check": "consistency_phase3",
+                    "code": "consistency_phase3_failed",
+                    "message": f"consistency_mapper.py validate --phase 3 失败（rc={cm_proc.returncode}）：{detail}",
+                }
+            )
+        else:
+            checks.append({"name": "consistency_phase3", "ok": True, "rc": 0})
+
+    # Check 3: humanizer_scan
+    humanizer_ok = True
+    cmd_args = ["scan", str(target_path)]
+    if target_path.name.startswith("P3_3") or target_path.name.startswith("P3_4"):
+        cmd_args.append("--allow-lists")
+    h_proc = _run_py(subscripts["humanizer_zh.py"], cmd_args)
+    if h_proc.returncode != 0:
+        raise EnvError(
+            f"humanizer_zh.py scan {target_path.name} 异常退出 rc={h_proc.returncode}：{h_proc.stderr.strip()}"
+        )
+    h_data = _parse_json_output(h_proc.stdout, f"humanizer_zh.py scan {target_path.name}")
+    if not isinstance(h_data, dict) or not isinstance(h_data.get("scan"), dict):
+        raise EnvError(f"humanizer_zh.py scan {target_path.name} 缺少 scan 对象")
+    issues = h_data["scan"].get("issues")
+    if not isinstance(issues, list):
+        raise EnvError(f"humanizer_zh.py scan {target_path.name} 缺少 scan.issues 列表")
+    err_issues = [
+        it
+        for it in issues
+        if isinstance(it, dict) and it.get("severity") == "ERROR"
+    ]
+    if err_issues:
+        humanizer_ok = False
+        codes = sorted({str(it.get("code", "unknown")) for it in err_issues})
+        failures.append(
+            {
+                "check": "humanizer_scan",
+                "code": "humanizer_error",
+                "message": f"{target_path.name} 检出 {len(err_issues)} 处 ERROR 级写作/标点违规：{', '.join(codes)}",
+            }
+        )
+    checks.append(
+        {"name": "humanizer_scan", "ok": humanizer_ok, "rc": 0 if humanizer_ok else 1}
     )
+
+    # Check 4: placeholders
+    ph_ok = True
+    try:
+        content = target_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise EnvError(f"无法按 UTF-8 读取章节文件 {target_path}：{exc}") from exc
+    hits = [tok for tok in PLACEHOLDERS if tok in content]
+    if hits:
+        ph_ok = False
+        failures.append(
+            {
+                "check": "placeholders",
+                "code": "placeholder_found",
+                "message": f"{target_path.name} 含未清零占位符：{', '.join(hits)}",
+            }
+        )
+    checks.append({"name": "placeholders", "ok": ph_ok, "rc": 0 if ph_ok else 1})
+
+    if failures:
+        stale_removed = _remove_stale_marker(marker_path)
+        return 1, {
+            "ok": False,
+            "passed": False,
+            "section": section_id,
+            "scope": "section",
+            "word_count": word_count,
+            "marker_path": str(marker_path.resolve()),
+            "stale_marker_removed": stale_removed,
+            "checks": checks,
+            "failures": failures,
+        }
+
+    section_sha256 = "sha256:" + hashlib.sha256(target_path.read_bytes()).hexdigest()
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    marker_payload = {
+        "passed": True,
+        "mode": "deterministic_p3_gate",
+        "section": section_id,
+        "scope": "section",
+        "section_file": f"sections/{target_path.name}",
+        "section_sha256": section_sha256,
+        "word_count": word_count,
+        "checks": checks,
+        "timestamp": now_iso,
+    }
+    _atomic_write_json(marker_path, marker_payload)
+    return 0, {
+        "ok": True,
+        "passed": True,
+        "section": section_id,
+        "scope": "section",
+        "word_count": word_count,
+        "marker_path": str(marker_path.resolve()),
+        "stale_marker_removed": False,
+        "checks": checks,
+        "failures": [],
+    }
+
+
+def run_gate(
+    root: Path,
+    scope: str,
+    min_words: int,
+    section: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    skip_consistency = _v_rules_off(root)
+    sections_dir, cmap_path, subscripts, target_path = _validate_environment(
+        root, scope, min_words, skip_consistency=skip_consistency, section=section
+    )
+    if section is not None:
+        assert target_path is not None
+        return _run_custom_section_gate(
+            root=root,
+            section_id=section,
+            min_words=min_words,
+            skip_consistency=skip_consistency,
+            sections_dir=sections_dir,
+            cmap_path=cmap_path,
+            subscripts=subscripts,
+            target_path=target_path,
+        )
+    p3_1_path = target_path
     marker_path = root / ".review_pass" / "P3_1.json"
 
     checks: list[dict[str, Any]] = []
@@ -416,15 +681,20 @@ def main() -> int:
         help="Validation scope: P3_1 (before writing P3_2) or all (full P3 closing)",
     )
     parser.add_argument(
+        "--section",
+        default=None,
+        help="Optional custom section stem for non-NSFC templates (issues .review_pass/<section>.json)",
+    )
+    parser.add_argument(
         "--min-words",
         type=int,
         default=50,
-        help="Minimum word count required for P3_1_*.md (default: 50)",
+        help="Minimum word count required for P3_1_*.md or custom --section (default: 50)",
     )
     args = parser.parse_args()
 
     try:
-        rc, payload = run_gate(Path(args.root), args.scope, args.min_words)
+        rc, payload = run_gate(Path(args.root), args.scope, args.min_words, section=args.section)
     except EnvError as exc:
         print(f"P3_GATE_ENV_ERROR: {exc}", file=sys.stderr)
         return 2

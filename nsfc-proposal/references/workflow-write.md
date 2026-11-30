@@ -119,6 +119,7 @@
    ```
    - 全量扫描所有 `sections/P3_*.md`（对 `P3_3`/`P3_4` 自动透传 `--allow-lists`）并调用 `word_counter.py check` 核验 `P3_4` 字数上限。
    - exit 0 → `git_checkpoint.py commit . "[nsfc] P3 done"` → 同步状态并向用户汇报结果，**HALT 等用户确认**。
+   - 非国自然自定义模板可使用 `p3_gate.py --root . --section <章节stem>` 为自定义章节签发收口标记（写入 `.review_pass/<章节stem>.json`）。
 
 ---
 
