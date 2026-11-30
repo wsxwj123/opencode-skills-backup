@@ -125,10 +125,24 @@ def read_docx_paragraphs(path: Path | bytes) -> list[dict[str, Any]]:
     return rows
 
 
-def extract_email(text: str) -> str:
+def extract_incoming_email(text: str) -> str:
+    """Extract the incoming editorial letter text if present; return '' when absent."""
     m = re.search(r"Response Letter\n(.*?)\n\nReviewers' comments:", text, re.S)
     if m:
         return m.group(1).strip()
+    return ""
+
+
+def compute_incoming_email_sha256(incoming_text: str) -> str:
+    """Compute whitespace-normalized SHA-256 digest of incoming email text."""
+    normalized = " ".join(incoming_text.split())
+    return "sha256:" + sha256_hex(normalized.encode("utf-8"))
+
+
+def extract_email(text: str) -> str:
+    incoming = extract_incoming_email(text)
+    if incoming:
+        return incoming
     return (
         "Dear Editor and Reviewers,\n\n"
         "Thank you for your constructive comments. We revised the manuscript point by point and addressed each concern below.\n\n"
@@ -1475,7 +1489,18 @@ def build_input_identity(args: argparse.Namespace, raw_hex: dict[str, str | None
     }
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Build full reviewer package: atomic json + hierarchical html")
     parser.add_argument("--comments", required=True)
     parser.add_argument("--manuscript", required=True)
@@ -1502,7 +1527,9 @@ def main() -> int:
         try:
             input_bytes[label] = Path(value).read_bytes()
         except OSError as exc:
-            print(f"BUILD INPUT ERROR: {label} 不可读: {value} ({exc.__class__.__name__})")
+            err_msg = f"BUILD INPUT ERROR: {label} 不可读: {value} ({exc.__class__.__name__})"
+            print(err_msg)
+            print(err_msg, file=sys.stderr)
             print(json.dumps({"error_code": "input_unreadable", "input": label,
                               "path": str(value)}, ensure_ascii=False))
             return 2
@@ -1533,20 +1560,28 @@ def main() -> int:
                 return 2
 
     # ---- 纯内存/staging 解析：先算 semantic identity，再决定能不能写 ----
-    comments_text = read_docx_text_from_bytes(input_bytes["comments"])
-    email_text = extract_email(comments_text)
-    rows = collect_comment_pairs(comments_text)
-    new_comments_semantic = comments_semantic_sha256(rows, email_text)
-    new_manuscript_semantic = docx_semantic_sha256(input_bytes["manuscript"])
-    new_si_semantic = (docx_semantic_sha256(input_bytes["si"])
-                       if input_bytes["si"] is not None else ABSENT_SENTINEL)
+    try:
+        comments_text = read_docx_text_from_bytes(input_bytes["comments"])
+        incoming_email_raw = extract_incoming_email(comments_text)
+        incoming_email_sha = compute_incoming_email_sha256(incoming_email_raw)
+        email_text = extract_email(comments_text)
+        rows = collect_comment_pairs(comments_text)
+        new_comments_semantic = comments_semantic_sha256(rows, email_text)
+        new_manuscript_semantic = docx_semantic_sha256(input_bytes["manuscript"])
+        new_si_semantic = (docx_semantic_sha256(input_bytes["si"])
+                           if input_bytes["si"] is not None else ABSENT_SENTINEL)
 
-    with tempfile.TemporaryDirectory(prefix="rrs_staging_") as staging:
-        staging_dir = Path(staging)
-        manuscript_units = atomize_docx_units(
-            input_bytes["manuscript"], staging_dir / "manuscript_units", "m")
-        si_units = (atomize_docx_units(input_bytes["si"], staging_dir / "si_units", "s")
-                    if input_bytes["si"] is not None else [])
+        with tempfile.TemporaryDirectory(prefix="rrs_staging_") as staging:
+            staging_dir = Path(staging)
+            manuscript_units = atomize_docx_units(
+                input_bytes["manuscript"], staging_dir / "manuscript_units", "m")
+            si_units = (atomize_docx_units(input_bytes["si"], staging_dir / "si_units", "s")
+                        if input_bytes["si"] is not None else [])
+    except Exception as exc:
+        err_msg = f"BUILD DOCX PARSE ERROR: 无法解析输入 DOCX ({exc.__class__.__name__}: {exc})"
+        print(err_msg, file=sys.stderr)
+        print(json.dumps({"error_code": "docx_parse_error", "detail": str(exc)}, ensure_ascii=False))
+        return 2
 
     # ---- 写前身份冲突检查（比较通过才允许发布任何产品）----
     state_path = project_root / "project_state.json"
@@ -1651,6 +1686,7 @@ def main() -> int:
         "skill": "reviewer-response-sci",
         "project_title": args.title,
         "generated_at": date.today().isoformat(),
+        "incoming_email_sha256": incoming_email_sha,
         "input_identity": input_identity,
         "counts": {
             "total_units": len(units),
