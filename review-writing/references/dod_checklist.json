@@ -3,8 +3,8 @@
   "note": "DoD 自检清单机器可读真源。delegate_review.py pack/verify 读此文件；SKILL.md 散文与各 item 逐项对应。改清单先改这里。",
   "gates": {
     "manuscript-dod": {
-      "title": "节末 DoD 自检（落盘前委托独立子代理盲检）",
-      "applies_when": "每个正文章节落盘前；R12/R13/R14 仅 Review type = systematic 时检查，其余类型标 na 并注明（此处刻意不用圈码字符，GBK 控制台编不出会让 pack 当场崩）",
+      "title": "Phase 4 全稿统一 DoD 盲检（编译后委托独立子代理执行 1 次）",
+      "applies_when": "Phase 4 全稿编译、缩写核查与 Metadata/COI 补齐之后、导出 .docx 之前执行 1 次（严禁传 --section）；R12/R13/R14 仅 Review type = systematic 时检查，其余类型标 na 并注明（此处刻意不用圈码字符，GBK 控制台编不出会让 pack 当场崩）",
       "items": [
         {
           "id": "R1",
@@ -21,8 +21,8 @@
         {
           "id": "R2b",
           "name": "联网核验已生效",
-          "check": "证明本节引文**真的被联网核验过**，而不是只跑过 R2 的离线格式核（R2 带 --offline，那一轮把所有条目一律记为未核验，证明不了任何一条文献真实存在）。三条同时成立才算过：① data/citation_guard_report.json 存在且结构可读；② 该报告是联网跑的（report.online_check 为 true，注意字段嵌在 report 键下，不在顶层；SKILL.md 用 --log 与 --report 同路径时顶层会是 report/manual_review_queue/runs 三键，取 report 或 runs 末条均可）；③ 本节 related_sections 命中的每条 literature_index 条目都带 verification_details.checked_at（联网核验时由 --write-back 逐条落盘；report 顶层的 checked_at 只是单次运行时间戳，证明不了逐条覆盖，不得拿它顶替）。任一不成立即 fail，提示「本节引文未经联网核验，请勿声明通过」——补跑 SKILL.md Phase 2 Step 6 的联网 citation_guard（不带 --offline、带 --write-back）后重核。文件缺失 / 结构对不上 / online_check 非 true 一律判 fail（fail-safe 方向是收紧，不给「查不到就当过」的口子）。",
-          "script": "python3 scripts/check_online_verified.py --section X.X"
+          "check": "证明全稿已入库引文**真的被联网核验过**，而不是只跑过 R2 的离线格式核（R2 带 --offline，那一轮把所有条目一律记为未核验，证明不了任何一条文献真实存在）。三条同时成立才算过：① data/citation_guard_report.json 存在且结构可读；② 该报告是联网跑的（report.online_check 为 true，注意字段嵌在 report 键下，不在顶层；SKILL.md 用 --log 与 --report 同路径时顶层会是 report/manual_review_queue/runs 三键，取 report 或 runs 末条均可）；③ data/literature_index.json 中全部已入库文献条目都带 verification_details.checked_at（联网核验时由 --write-back 逐条落盘；report 顶层的 checked_at 只是单次运行时间戳，证明不了逐条覆盖，不得拿它顶替）。任一不成立即 fail，提示「全稿引文未经联网核验，请勿声明通过」——补跑联网 citation_guard（不带 --offline、带 --write-back）后重核。文件缺失 / 结构对不上 / online_check 非 true 一律判 fail（fail-safe 方向是收紧，不给「查不到就当过」的口子）。",
+          "script": "python3 scripts/check_online_verified.py --all"
         },
         {
           "id": "R3",
@@ -38,14 +38,14 @@
         {
           "id": "R5",
           "name": "去 AI 合规",
-          "check": "硬要求（命中即判不通过）：零禁用词/AI 套话 + 无生僻词/造词 + 无 scare quotes + 无解释性冒号 + 无 trailing -ing 从句 + 同概念同段一致称谓 + 零装饰性破折号（—、——、空格包夹的 – ，命中一个即 style_checker 置 hard_fail；复合词与数字区间里的 en dash 不是破折号，不计）。软建议（只提示、不作为 R5 判不通过依据）：单句 ≤30 词、被动 ≤30%——这些在 style_checker 里是 info、不阻断、不扣分，命中时提醒作者按节奏酌情调整即可（见 references/writing_guidelines.md §4）。先跑 style_checker.py 量化兜底：high/medium 项须改掉，info 软项择优即可。",
-          "script": "python3 scripts/style_checker.py --file <本节文件> --passive-max 0.30"
+          "check": "全稿硬要求（命中即判不通过）：零禁用词/AI 套话 + 无生僻词/造词 + 无 scare quotes + 无解释性冒号 + 无 trailing -ing 从句 + 同概念同段一致称谓 + 零装饰性破折号（—、——、空格包夹的 – ，命中一个即 style_checker 置 hard_fail；复合词与数字区间里的 en dash 不是破折号，不计）。软建议（只提示、不作为 R5 判不通过依据）：单句 ≤30 词、被动 ≤30%——这些在 style_checker 里是 info、不阻断、不扣分，命中时提醒作者按节奏酌情调整即可（见 references/writing_guidelines.md §4）。先对全稿 exports/Final_Review.md 跑 style_checker.py 量化兜底：high/medium 项须改掉，info 软项择优即可。",
+          "script": "python3 scripts/style_checker.py --file exports/Final_Review.md --passive-max 0.30"
         },
         {
           "id": "R6",
           "name": "字数达标",
-          "check": "关键节 >500 words / >1500 chars；支撑节 >200 words / >600 chars",
-          "script": "python3 scripts/word_counter.py --file <本节文件> --language en"
+          "check": "全稿字数达标（参照 outline.md 软目标：英文 7,000–10,000 words / 中文 15,000–20,000 chars；且各关键节 >500 words / >1500 chars、支撑节 >200 words / >600 chars）",
+          "script": "python3 scripts/word_counter.py --file exports/Final_Review.md --language en"
         },
         {
           "id": "R7",
@@ -138,9 +138,9 @@
         },
         {
           "id": "R24",
-          "name": "每小节文献密度",
-          "check": "按标题层级的文献矩阵密度。硬门禁（低于地板判不通过）：三级叶子节(section_id 如 2.1)本节文献矩阵 ≥6 条、四级叶子节(如 2.1.1)≥3 条、容器父节(大纲里还有更深子节)≥1；由 prewrite_gate.py check3 在开写前硬拦，exit≠0 禁写。软建议（只提示不判不通过）：三级 ≥10、四级 ≥5，未达进 warnings 提醒补足文献覆盖度，不阻断。level = section_id 段数+1。",
-          "script": "python3 scripts/prewrite_gate.py --section X.X --root ."
+          "name": "全稿各小节文献密度",
+          "check": "Phase 4 全稿按标题层级核验各节在 data/synthesis_matrix.json 中的文献覆盖度。硬门禁（Write Mode 低于地板判不通过）：三级叶子节（如 2.1）≥6 条、四级叶子节（如 2.1.1）≥3 条、容器父节（大纲里还有更深子节）≥1 条（已在 Phase 3 开写前由 prewrite_gate.py check3 逐节拦截；Polish Mode 豁免写模式硬地板）。软建议（只提示不判不通过）：三级 ≥10、四级 ≥5，未达提醒补足文献覆盖度，不阻断。level = section_id 段数+1。",
+          "script": "python3 -c \"import json,pathlib; p=pathlib.Path('data/synthesis_matrix.json'); rows=json.loads(p.read_text(encoding='utf-8')) if p.is_file() else []; print('matrix_rows:', len(rows))\""
         }
       ]
     },

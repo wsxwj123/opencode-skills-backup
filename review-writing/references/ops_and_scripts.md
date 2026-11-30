@@ -30,7 +30,7 @@
 | `citation_guard.py` | `--index data/literature_index.json --log data/citation_guard_report.json --write-back`（补类型 `--backfill-article-type`） |
 | `prewrite_gate.py` | `--section X.X --root .`（逃生口 `--allow-no-search` / `--allow-manual-review`） |
 | `section_gate.py` | `--section X.X --file drafts/section_XX_XX.md --root . --language en\|cn\|zh [--min-words 100] [--max-words M]`（单文件 $O(1)$ 四联硬检，通过原子写 `.review_pass/`，失败原子删旧标记，参数/环境错 exit 2 不碰标记） |
-| `citation_remapper.py` | `--drafts-dir drafts --check [--allow-subset] [--json]`（只读）；`--drafts-dir drafts --index data/literature_index.json --matrix data/literature_matrix.json --remap [--json]`（两阶段原子重排 `[1..M]`） |
+| `citation_remapper.py` | `--drafts-dir drafts --check [--allow-subset] [--json]`（只读）；`--drafts-dir drafts --index data/literature_index.json --matrix data/synthesis_matrix.json --remap [--json]`（两阶段原子重排 `[1..M]`） |
 | `validate_citations.py` | `--drafts-dir drafts --index-path data/literature_index.json --live --live-used-only --fail-on-orphan --fail-on-live --fail-on-trace --retries 2` |
 | `check_global_citation_sequence.py` | `--drafts-dir drafts`（全局 `[1..N]` 连续性） |
 | `style_checker.py` / `proofread.py` / `word_counter.py` | 反 AI（`--file <f> --passive-max 0.30`）/ 字符级硬门（`--manuscript-dir drafts --fail-on misspelling,chinese_punct,subsup_bare`）/ 计词（`--file <f> --language en\|cn`） |
