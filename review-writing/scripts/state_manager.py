@@ -1310,7 +1310,17 @@ def complete_search(section, state_path="state.json"):
 
 
 def set_root_key(key, state_path="state.json"):
-    """Set zotero_root_key in state.json, preserving all other keys (Zotero mode, Phase 1 Step 6)."""
+    """Set zotero_root_key in state.json, preserving all other keys (Zotero mode, Phase 1 Step 6).
+
+    An empty key or a key with whitespace is refused before state.json is read. Such a value
+    comes from a failed root lookup and must not be stored as the root key.
+    """
+    if not isinstance(key, str) or not key or any(ch.isspace() for ch in key):
+        print(
+            "Error: --key must be a non-empty Zotero collection key without whitespace",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     state = _load_workflow_state(state_path)
     state["zotero_root_key"] = key
     _atomic_write_text(state_path, json.dumps(state, indent=2, ensure_ascii=False))
