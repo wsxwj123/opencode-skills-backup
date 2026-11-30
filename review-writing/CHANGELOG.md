@@ -1,5 +1,9 @@
 # Changelog - Review Writing Skill
 
+## [2.40.0] - 2026-11-30
+
+第三十轮（rw-repair 修复轮）。`citation_remapper.py --remap` 只把已登记且列入本节 `## References` 块的编号当引用，其余方括号一律拒绝并零写入；正文、参考文献块、索引、矩阵共用一张全量映射，写入失败可恢复，必须带 `--drafts-dir` 与 `--index`。`set-root-key` 拒绝空键，Phase 1 建树拆成查找、处置、写键三步。`section_gate.py` 核对稿件位置与节号，项目符号列表与禁用套话计失败，新增 `--finalize` 签发模式；通过标记与稿件指纹绑定，`prewrite_gate.py` 核对指纹。`dod_checklist.json` 新增按节闸口 `section-dod`（10 条），`manuscript-dod` 减为 22 项。每节恢复一次盲检，全稿子代理次数上限取消。已建项目须同步 14 个脚本，见 `docs/phase_3_writing.md`。钩子与 `delegate_review.py` 未改。
+
 ## [2.39.0] - 2026-11-30
 
 第二十九轮（option3-streamline，脚本确定性加固 + 5 阶段精简，版本 2.39.0）：加固 `scripts/citation_remapper.py`（UTF-8 防护、两阶段原子写盘零撕裂、互斥参数/断号 JSON 与幂等）；新增 `scripts/section_gate.py`（隔离临时工作区单文件四联硬检 + 占位符扫描，默认 `--min-words 100`，通过原子签发 `.review_pass/<section>.json`，失败强制原子删旧标记，参数/环境错 exit 2 不碰标记）；`scripts/init_project.py` `REQUIRED_SCRIPTS` 增补二者。文档 `docs/` 9→5（Phase 2.8 参数化并入 Phase 1 `Figure 0`；Phase 3 主会话直写 + `section_gate.py`；Phase 4 编译前接入 `citation_remapper.py --remap`、候选表直呈 xref 与 1 次全稿统一 `manuscript-dod` 盲检禁传 `--section`），`references/` 19→10（保留 `writing_guidelines.md`、`anti_ai_prose_rules.md` 与 `dod_checklist.json` 不动），`SKILL.md` 压至 ≤18 KB，修复 `test-prompts.json` 第 3 条旧冲突。

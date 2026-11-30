@@ -11,7 +11,7 @@
 - **D4 逻辑与连贯**：段首衔接上段结论，遵循 `setup → evidence → synthesis → implication`，无孤立段。
 - **D5 去 AI 风格**：零禁用词/套话、零装饰性破折号/scare quotes/解释性冒号、无连续 ≥3 句同长、被动 ≤30%。
 
-全稿合并后由 Phase 4 统一 `manuscript-dod` 盲检兜底；修复 2 轮仍败 → HALT 输出 `【问题】+ 证据锚点 + 根源分析 + 修复方向` 交用户裁决。
+每节过检查模式后由 `section-dod` 盲检把关；不通过最多复查 1 次，仍败 → HALT 输出 `【问题】+ 证据锚点 + 根源分析 + 修复方向` 交用户裁决。全稿合并后由 Phase 4 `manuscript-dod` 查跨节项。
 
 ## 2. 综述投稿包清单与分级（Phase 4 §7）
 

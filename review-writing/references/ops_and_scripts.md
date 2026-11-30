@@ -29,7 +29,7 @@
 | `matrix_manager.py` | `bootstrap --index ... --matrix ... --section X.X --round 1` / `focus --matrix ... --section X.X` |
 | `citation_guard.py` | `--index data/literature_index.json --log data/citation_guard_report.json --write-back`（补类型 `--backfill-article-type`） |
 | `prewrite_gate.py` | `--section X.X --root .`（逃生口 `--allow-no-search` / `--allow-manual-review`） |
-| `section_gate.py` | `--section X.X --file drafts/section_XX_XX.md --root . --language en\|cn\|zh [--min-words 100] [--max-words M]`（单文件 $O(1)$ 四联硬检，通过原子写 `.review_pass/`，失败原子删旧标记，参数/环境错 exit 2 不碰标记） |
+| `section_gate.py` | `--section X.X --file drafts/section_XX_XX.md --root . --language en\|cn\|zh [--min-words 100] [--max-words M]`（单文件 $O(1)$ 四联硬检，通过原子写 `.review_pass/`，失败原子删旧标记，参数/环境错 exit 2 不碰标记）；加 `--finalize --checklist` 为盲检后签发 |
 | `citation_remapper.py` | `--drafts-dir drafts --check [--allow-subset] [--json]`（只读）；`--drafts-dir drafts --index data/literature_index.json --matrix data/synthesis_matrix.json --remap [--json]`（两阶段原子重排 `[1..M]`） |
 | `validate_citations.py` | `--drafts-dir drafts --index-path data/literature_index.json --live --live-used-only --fail-on-orphan --fail-on-live --fail-on-trace --retries 2` |
 | `check_global_citation_sequence.py` | `--drafts-dir drafts`（全局 `[1..N]` 连续性） |
@@ -42,8 +42,8 @@
 - `related_sections` 必为数组；入库前剔除 `language`/`off_topic`/`quality`/`outdated`。
 - `citation_utils.py`/`citation_guard_core.py`/`manuscript_index.py`/`ref_section.py`/`ai_cliche_terms.py` 为 import-only 共享库。
 
-## 4. Subagent Budget（全稿 ≤4 次）& Git / Edge Cases
+## 4. Subagent Budget & Git / Edge Cases
 
-- **子代理配额**：默认主会话直写 + `section_gate.py`；仅单节 ≥40 篇按需派备料子代理（0–2 次）+ Phase 4 全稿统一 `manuscript-dod` 盲检（1 次）+ 按需投稿包 `submission-pack-dod`（1 次）。提纲/HALT/修订决策不可委托。
+- **子代理配额**：备料与写作不强制派子代理（仅单节 ≥40 篇按需派 1 次备料）；每节 1 次 `section-dod` 盲检，不通过最多复查 1 次；Phase 4 全稿统一 `manuscript-dod` 盲检 1 次 + 按需投稿包 `submission-pack-dod` 1 次。提纲/HALT/修订决策不可委托。
 - **Git Checkpoint & Rollback**：每次改 `state.json` 后 `git add -A && git commit -m "[review] <msg>" --allow-empty-message 2>/dev/null || true`。单节恢复 `git checkout <sha> -- drafts/section_XX_XX.md`；撤销检查点 `git revert <sha>`；禁 `git reset --hard`。
 - **常见异常**：PubMed CLI + MCP 双缺即 HALT（禁 websearch/tavily）；Zotero `--dedup` 仅限修复用且须 `--get-section` 重同步 index；Round 3 零命中记 `"round3_papers": 0` 继续；无 DOI 预印本按标题相似度 ≥0.85 去重。

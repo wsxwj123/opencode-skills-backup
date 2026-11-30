@@ -38,12 +38,16 @@
    - Node mapping: [Panel A→Section 1.X; Panel B→Section 2.X; Panel C→Section 3.X]
    ```
    向用户确认 `Figure 0` 映射后再进 Phase 2。
-4. **建文献容器并推进阶段**：
+4. **建文献容器并推进阶段**。Zotero 模式分查找、处置、写键三步，不要串成一条命令：
    ```bash
-   # [Zotero] 幂等探测/建树（exit 4 多根时停下请用户选）
-   ROOT_KEY=$(python3 scripts/zotero_manager.py --status --find-root-title "[TITLE]" 2>/dev/null) \
-     || python3 scripts/zotero_manager.py --init --title "[TITLE]" --outline outline.md
-   python3 scripts/state_manager.py set-root-key --key "$ROOT_KEY"
+   # [Zotero] 查找根集合，记下退出码与输出的根键
+   python3 scripts/zotero_manager.py --status --find-root-title "[TITLE]"
+   ```
+   - 退出码 0 时输出即根键。退出码 3 表示没有同名根集合，运行 `python3 scripts/zotero_manager.py --init --title "[TITLE]" --outline outline.md` 新建后再查找一次取根键。
+   - 退出码 4 表示有多个同名根集合，停下请用户指定根键，不要运行 `--init`。其他非 0 退出码停下并把报错交给用户。
+   ```bash
+   # [Zotero] 写键，根键为空时退出码 1
+   python3 scripts/state_manager.py set-root-key --key "<根键>"
    # [None/EndNote]
    python3 scripts/state_manager.py init-index
    # 全部模式

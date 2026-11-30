@@ -8,6 +8,7 @@
 
 1. **Round 3 补搜**：扫近 6 个月 arXiv/preprints 补入对应节并联网核验。
 2. **原子重排 `[1..M]` 与引文终检**（Polish 索引空或 `citations_imported=false` 时跳过联网核验并在 `outline.md` 注明）：
+   - 重排在全部节签发之后运行。先对每个非 `keep` 节跑 `section_gate.py` 检查模式，stdout 的 `stage` 不是 `reviewed` 或 `manual` 即停下回 Phase 3。索引为空时跳过重排，只跑 `citation_remapper.py --drafts-dir drafts --check --allow-subset`。
    ```bash
    python3 scripts/state_manager.py count-citations --drafts-dir drafts --threshold 150
    python3 scripts/citation_remapper.py --drafts-dir drafts --index data/literature_index.json --matrix data/synthesis_matrix.json --remap
@@ -15,7 +16,7 @@
    python3 scripts/validate_citations.py --live --live-used-only --fail-on-orphan --fail-on-live --fail-on-trace --retries 2
    python3 scripts/citation_guard.py --index data/literature_index.json --log data/citation_guard_report.json --write-back --manual-review data/manual_review_queue.json
    ```
-   仅当 `data/synthesis_matrix.json` 存在且非空时附加 `--matrix data/synthesis_matrix.json`；Polish Mode 无综合矩阵时省略 `--matrix`（仅重排正文与 `data/literature_index.json`）。非零即阻断；`--live` 不可达须明告「联网核验不可用」，禁自判通过，提示用户抽验 2–3 条 PMID/DOI。
+   仅当 `data/synthesis_matrix.json` 存在且非空时附加 `--matrix data/synthesis_matrix.json`；Polish Mode 无综合矩阵时省略 `--matrix`（仅重排正文与 `data/literature_index.json`）。非零即阻断；`--live` 不可达须明告「联网核验不可用」，禁自判通过，提示用户抽验 2–3 条 PMID/DOI。重排 exit 2 不写文件，按 stderr 的文件与行号改稿后重跑；重排后各节标记指纹失效，续写前需重新盲检或人工放行。
 3. **导出 BibTeX**：Zotero 跑 `zotero_manager.py --export-bibtex --output exports/references.bib --root-key ROOT_KEY`；None/EndNote 跑 `export_bibtex.py --input data/literature_index.json --output exports/references.bib --clean`。
 
 ## Step 4: 编译、参考表、连贯性、缩写与交叉引用核查
@@ -63,7 +64,7 @@
    python3 scripts/delegate_review.py pack --checklist "[DOD_CHECKLIST]" --gate manuscript-dod --files exports/Final_Review.md --workdir .
    python3 scripts/delegate_review.py verify --checklist "[DOD_CHECKLIST]" --gate manuscript-dod --return .review_return_manuscript-dod.json
    ```
-   硬项失败最多修 2 轮并回同步 `drafts/`，仍败则 HALT；无法派独立子代理须明告降级。
+   只查跨节与全稿级项。硬项失败修改并回同步 `drafts/`，最多复查 1 次，仍败则 HALT 交用户裁决；无法派独立子代理须明告降级。
 
 5b. **导出 `.docx`**：`python3 scripts/export_docx.py --md exports/Final_Review.md --out exports/Final_Review.docx`（按需加 `--bib`/`--csl`）。
 

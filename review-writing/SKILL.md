@@ -1,6 +1,6 @@
 ---
 name: review-writing
-version: 2.39.0
+version: 2.40.0
 description: "用于撰写对标 Nature/Cell/Lancet 水平的学术文献综述，支持叙述性综述、系统综述/Meta（PRISMA 2020/PICO/RoB/GRADE）、scoping review（PCC）及 WHY-HOW-WHAT 模式。提供 Zotero 实时集成、大纲持久化与多模式文献管理，全程执行引用真实性核验、单文件逐节确定性硬检与反 AI 腔约束。触发词：写综述、文献综述、综述写作、literature review、review article、改综述、完善综述、继续写综述、improve review。不适用于原始研究论文、单篇润色、三千词以下短评及非学术写作。"
 triggers:
   - "写综述"
@@ -38,7 +38,7 @@ not_for:
 | `phase=1.6` | `docs/phase_1_scoping_and_outline.md`（§1.2 对标框架） |
 | `phase=1.7` | `docs/phase_1_scoping_and_outline.md`（§1.3 提纲签字 + `Figure 0`） |
 | `phase=2` | `docs/phase_2_search.md`（系统主检索，跳过 `searched_sections`） |
-| `phase=3` 或 `pending_sections` 非空 | `docs/phase_3_writing.md`（逐节直写 + `section_gate.py`，跳过 `completed_sections`） |
+| `phase=3` 或 `pending_sections` 非空 | `docs/phase_3_writing.md`（逐节直写 + `section_gate.py` + 每节一次 `section-dod` 盲检，跳过 `completed_sections`） |
 | `phase=4`, `completed=true` | `docs/phase_4_export.md`（§7 投稿包收尾） |
 | `phase=5`, `completed=true` | 全部完成，交付清单 |
 
@@ -49,12 +49,12 @@ not_for:
 | **Phase 0** | `docs/phase_0_setup_and_polish.md` | 收参数、10 步环境检测、`init_project.py`；Polish 拆分诊断（HALT） |
 | **Phase 1** | `docs/phase_1_scoping_and_outline.md` | 空白调研（1.5）→ 对标框架（1.6）→ 提纲确认 + `SIGNOFF_CMD` + 多学科 `Figure 0`（1.7，HALT） |
 | **Phase 2** | `docs/phase_2_search.md` | 逐节串行检索（≥1s）+ `citation_guard.py --write-back` + Phase 2.5 去重（HALT） |
-| **Phase 3** | `docs/phase_3_writing.md` | `prewrite_gate.py` → 主会话直写 → `section_gate.py`（通过原子写 `.review_pass/`，失败原子删旧标记）→ HALT |
+| **Phase 3** | `docs/phase_3_writing.md` | `prewrite_gate.py` → 主会话直写 → `section_gate.py`（通过原子写 `.review_pass/`，失败原子删旧标记）→ 每节一次 `section-dod` 盲检 → `section_gate.py --finalize` 签发 → HALT |
 | **Phase 4** | `docs/phase_4_export.md` | `citation_remapper.py --remap` → 编译/4a/4b/4c 缩写/4d xref 候选表直呈 → 全稿统一 `manuscript-dod` 盲检（禁 `--section`）→ `.docx` 与投稿包 |
 
 ### 绝对禁止
 - 并行搜索；用 `websearch`/`tavily` 查学术文献；编造引文或跳过 `citation_guard.py --write-back`；
-- 跳过 `section_gate.py`、`state.json` 更新或 Git Checkpoint；未经用户确认擅跑 `structure_signoff_gate.py confirm`。
+- 跳过 `section_gate.py`、每节盲检、`state.json` 更新或 Git Checkpoint；未经用户确认擅跑 `structure_signoff_gate.py confirm`。
 
 ---
 
@@ -125,17 +125,17 @@ not_for:
 
 > 📖 **完整步骤见 `docs/phase_3_writing.md`。**
 
-主会话直写 + 确定性单文件硬检（取消每节强制三子代理，全稿子代理上限 ≤4 次）：
+主会话直写 + 确定性单文件硬检 + 每节一次盲检：
 1. `prewrite_gate.py --section X.X --root .` → 加载文献与 `figures/figure_index.md` → `citation_claim_check.py` 核证承重论点（仅单节 ≥40 篇文献时按需派备料子代理）；
 2. 主会话直写 `drafts/section_XX_XX.md` → 立即执行 `scripts/section_gate.py --section X.X --file drafts/section_XX_XX.md --root . --language en|cn`（通过原子落盘 `.review_pass/<section>.json`，失败 fail-closed 且原子删除旧标记）；
-3. 对照 `references/submission_and_review.md` §1（D1–D5）内部轻量自查。**🔴 硬约束：这是本技能内部的轻量质量 checklist，不是 reviewer-simulator 技能。禁止调用或进入 reviewer-simulator 技能，禁止逐节生成任何 HTML 审稿报告（report_*.html 或其他报告文件）。**
+3. 每节一次 `section-dod` 盲检，只派 1 个子代理，裁决写回后跑 `section_gate.py … --finalize` 签发，标记才生效并与稿件指纹绑定；不通过最多复查 1 次，仍不通过交用户裁决。**🔴 硬约束：这是本技能内部的轻量质量 checklist，不是 reviewer-simulator 技能。禁止调用或进入 reviewer-simulator 技能，禁止逐节生成任何 HTML 审稿报告（report_*.html 或其他报告文件）。**
 4. `state_manager.py complete-section` + Git Checkpoint + 展示原始门禁输出并 **HALT** 等 `"Continue"`；全节完成后生成 `figures/figure_prompts.md`。
 
 ## Phase 4: Export, Global Audit & Submission Pack
 
 > 📖 **完整步骤见 `docs/phase_4_export.md`（原子重排、编译、4a–4d 缩写与 xref 交叉引用核查、全稿统一盲检、DOCX 导出与投稿包）。**
 
-`check-pending` → Round 3 HALT → 编译前运行 `citation_remapper.py --drafts-dir drafts --index data/literature_index.json --matrix data/synthesis_matrix.json --remap` + `check_global_citation_sequence.py` + `validate_citations.py --live` + `citation_guard.py --write-back` → `export_bibtex` → `compile_manuscript.py merge` → **4a** `consolidate_references.py` → **4b** 跨节连贯性 → **4c** `abbreviation_consistency.py --drafts-dir drafts` → **4d** 交叉引用（xref）候选表直呈（`xref-corpus` + `structure_outline.py --manuscript tmp/xref_corpus.md`，跳过 `Figure S*`/`Table S*`，无悬空删 `tmp/xref_corpus.md`）→ **4e** 未来方向 + Metadata/COI → **1 次全稿统一 `manuscript-dod` 独立盲检（严禁传 `--section`）** → `export_docx.py` → `set-phase 4 --completed true` → 投稿包收尾（`references/submission_and_review.md` + `submission-pack-dod`）→ `set-phase 5 --completed true`。
+`check-pending` → Round 3 HALT → 逐节核对标记 `stage` 为 `reviewed` 或 `manual` → 编译前运行 `citation_remapper.py --drafts-dir drafts --index data/literature_index.json --matrix data/synthesis_matrix.json --remap` + `check_global_citation_sequence.py` + `validate_citations.py --live` + `citation_guard.py --write-back` → `export_bibtex` → `compile_manuscript.py merge` → **4a** `consolidate_references.py` → **4b** 跨节连贯性 → **4c** `abbreviation_consistency.py --drafts-dir drafts` → **4d** 交叉引用（xref）候选表直呈（`xref-corpus` + `structure_outline.py --manuscript tmp/xref_corpus.md`，跳过 `Figure S*`/`Table S*`，无悬空删 `tmp/xref_corpus.md`）→ **4e** 未来方向 + Metadata/COI → **1 次全稿统一 `manuscript-dod` 独立盲检（严禁传 `--section`，只查跨节与全稿级项）** → `export_docx.py` → `set-phase 4 --completed true` → 投稿包收尾（`references/submission_and_review.md` + `submission-pack-dod`）→ `set-phase 5 --completed true`。
 
 ---
 
