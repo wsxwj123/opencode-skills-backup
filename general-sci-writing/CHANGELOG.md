@@ -1,5 +1,12 @@
 # Changelog - General SCI Writing Skill
 
+## [2.39.0] - 2026-11-30
+
+第二十九轮（option3-streamline，P0 止血修通 + P1 极致精简重构，版本 2.39.0）：
+1. **脚本加固**：`scripts/refute_verifier.py` 补齐 `pack` 任务包落盘 `.review_pack_<gate>.md`、输入文件存在性校验、UTF-8 subprocess 与 `--workdir` 统一契约，精确区分 exit 0/1/2；`scripts/data_table_importer.py` 补齐扩展名/目录校验（exit 2）、空表/纯表头/坏编码 fail-closed（exit 1）与 `--figure-id` 路径穿越清洗。
+2. **主线收敛与配额封顶**：20+ 阶段收敛为 7 阶段主线（`/preview` 降级为按需；移除废弃 Phase 8.6 与内部 Phase 13A/13B 实现，仅留外部专业技能路由表）；Stage 6 统一三静态锚为单次 `consistency-verify` 核查（显式 `--workdir .state/check`，取消冗余判异子代理）；固化全稿子代理配额账本 ≤6 次；取消回复末尾强制仪式块；显性接通 `/import-table`（`data_table_importer.py`）与 `/check`（`refute_verifier.py`）。
+3. **文档瘦身与单一真源**：根目录 7 份 `.md` 精简为 2 份（仅留 `SKILL.md` + `CHANGELOG.md`），`references/` 合并精简至 12 个文件（新增 `data-figure-config.md` 与 `submission-and-compliance.md`，保留 7 份脚本硬依赖与反 AI 锁文档原名原样），清除 `~/.claude/skills/` 运行期硬路径，更新 `test-prompts.json`。
+
 ## [2.38.0] - 2026-10-22
 
 第二十八轮（anti-ai-dedupe，去 AI 文档瘦身，版本 2.38.0）：`references/anti-ai-protocol.md` 删掉已由 `references/anti_ai_prose_rules.md` 接管的规则句。合并同段保持一致称谓与禁生僻词两节为术语统一与常用词一节，规则句换成指向真源第一节第 4 条、第 5 条与第四节第 3 条的指针，nanoparticles 链、平实词对照、apoptosis 例外三处举例保留。删 exosomes 互换例外、连续 3 句句长相近、同概念同义替换三条。传统刊段落与句法层两处语态说法与真源第二节第 3 条冲突，改为 Methods/Results 被动比例按目标刊、其余段落用主动语态。脚本不动。

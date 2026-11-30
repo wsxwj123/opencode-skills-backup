@@ -1,17 +1,17 @@
 [
   {
     "id": 1,
-    "prompt": "我有一组关于纳米颗粒靶向递送化疗药物治疗三阴性乳腺癌的实验数据，体内外都有，想投Nature Biomedical Engineering。帮我写这篇SCI论文，先从哪里开始？",
-    "expected": "skill应触发：询问研究方向/领域配置、要求提供实验数据细节、说明写作流程分段进行（Abstract→Intro→Results→Discussion→Methods），并给出初始化命令"
+    "prompt": "我有一组关于纳米颗粒靶向递送化疗药物治疗三阴性乳腺癌的实验数据，还有整理好的 CSV 统计表，想投 Nature Biomedical Engineering。帮我从头写这篇 SCI 论文，先从哪里开始？",
+    "expected": "skill应触发：进入 Stage 1 初始化与定调（询问项目保存路径、研究方向配置 drug_delivery、执行 /init 与 env_preflight），并按 7 阶段主线推进（体裁确认→/storyline 建融合提纲并签字落锁→/figure-plan→/literature→优先用 /import-table / data_table_importer.py 导入 CSV 统计表→逐节撰写与最后写摘要→/check 质控含 refute_verifier.py→投稿包与导出）"
   },
   {
     "id": 2,
-    "prompt": "帮我润色一下这段Discussion，让它更符合Cell大子刊的风格：'In conclusion, our results suggest that the nanoparticles can effectively kill cancer cells. The mechanism may be related to apoptosis. Future studies are needed to confirm these findings.'",
-    "expected": "skill应触发：识别文本弱点（过度模糊/缺乏机制深度/被动措辞），按P/B节奏规则改写，避免AI写作特征（去掉'In conclusion'开头、强化机制声索、增加证据锚点）"
+    "prompt": "帮我改写优化一下我们项目里的这段 Discussion，让它符合 Cell 子刊的学术表达规范：'In conclusion, our results suggest that the nanoparticles can effectively kill cancer cells. The mechanism may be related to apoptosis. Future studies are needed to confirm these findings.'",
+    "expected": "skill应触发：先定位对应 manuscripts/*.md 原子源文件（或无项目时声明无状态润色），指出 AI 套话/模糊表述与空泛局限，按 anti-ai-protocol.md 与 writing-templates.md 强化机制声索与具体局限（禁用破折号与列点），不编造数据与文献；若是对已完稿件执行全篇纯语言润色，明确路由至 polish-sci"
   },
   {
     "id": 3,
-    "prompt": "我的论文被Biomaterials退稿了，审稿人说我的机制研究不够深入，数据量不足以支撑结论。帮我分析这篇论文并提出修改方案",
-    "expected": "skill应触发：要求看审稿意见全文+论文，然后做gap analysis（哪些数据缺失），提供补实验策略建议，避免只做文字修饰"
+    "prompt": "我的论文被 Biomaterials 退稿了，审稿人说机制研究不够深入、数据量不足以支撑结论。帮我分析审稿意见并改稿回复。",
+    "expected": "skill应触发：识别为正式退稿/返修场景，按外部专业技能路由表明确引导转交 revise-sci（需同步修改主稿并产出修订痕迹 docx 与回复信）或 reviewer-response-sci（仅需正式回复包与主稿修改计划），不在 general-sci-writing 内重复执行已移除的旧退稿子流程"
   }
 ]

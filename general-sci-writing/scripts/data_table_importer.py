@@ -27,34 +27,65 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
+SUPPORTED_EXTENSIONS = {".csv", ".tsv", ".json"}
+
+
 def _load_table_file(file_path: Path) -> List[Dict[str, Any]]:
-    """读取 CSV、TSV 或 JSON 表格数据并返回字典列表"""
+    """读取 CSV、TSV 或 JSON 表格数据并返回非空字典列表"""
     suffix = file_path.suffix.lower()
+    if suffix not in SUPPORTED_EXTENSIONS:
+        raise ValueError(f"不支持的表格文件扩展名: {suffix}（仅支持 .csv/.tsv/.json）")
+
     text = file_path.read_text(encoding="utf-8-sig")
+    if not text.strip():
+        raise ValueError(f"表格文件为空，无有效数据: {file_path}")
 
     if suffix == ".json":
         data = json.loads(text)
         if isinstance(data, list):
-            return data
+            rows = data
         elif isinstance(data, dict):
-            # 支持 {"data": [...]} 或单个对象
+            # 支持 {"data": [...]} 或单个非空对象
             if "data" in data and isinstance(data["data"], list):
-                return data["data"]
-            return [data]
+                rows = data["data"]
+            elif data:
+                rows = [data]
+            else:
+                rows = []
         else:
             raise ValueError(f"JSON 表格数据格式必须为数组或包含 data 数组的对象: {file_path}")
 
+        valid_rows: List[Dict[str, Any]] = []
+        for idx, item in enumerate(rows):
+            if not isinstance(item, dict):
+                raise ValueError(f"JSON 表格第 {idx} 项必须为对象(dict): {file_path}")
+            if item:
+                valid_rows.append(item)
+        if not valid_rows:
+            raise ValueError(f"JSON 表格无有效数据行: {file_path}")
+        return valid_rows
+
     # CSV 或 TSV
-    delimiter = "	" if suffix == ".tsv" else ","
+    delimiter = "\t" if suffix == ".tsv" else ","
     reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+    if not reader.fieldnames or not any((fn or "").strip() for fn in reader.fieldnames):
+        raise ValueError(f"表格缺少有效表头: {file_path}")
+
     rows = []
     for r in reader:
-        # 去除键与值的首尾空白
+        # 去除键与值的首尾空白，并跳过全空行
         clean_row = {}
+        has_value = False
         for k, v in r.items():
-            if k is not None:
-                clean_row[k.strip()] = v.strip() if isinstance(v, str) else v
-        rows.append(clean_row)
+            if k is not None and k.strip():
+                val = v.strip() if isinstance(v, str) else v
+                clean_row[k.strip()] = val
+                if val is not None and str(val).strip() != "":
+                    has_value = True
+        if clean_row and has_value:
+            rows.append(clean_row)
+    if not rows:
+        raise ValueError(f"表格仅包含表头或无有效数据行: {file_path}")
     return rows
 
 
@@ -329,12 +360,19 @@ def generate_figure_markdown(
 
 
 def _extract_fig_num(figure_id: str) -> str:
-    rest = re.sub(r"^\s*(?:supplementary\s*|supp\.?\s*)?fig(?:ure)?\.?[\s._-]*", "", str(figure_id), flags=re.I)
-    match = re.match(r"^(SI|S)?[\s._-]*(\d+)", rest, re.I) or re.search(r"^(SI|S)?[\s._-]*(\d+)", rest, re.I)
+    # 先截取路径最后一段以防御 ../../ 等路径穿越，再仅提取数字或 S<数字>
+    tail = re.split(r"[/\\]+", str(figure_id))[-1]
+    rest = re.sub(r"^\s*(?:supplementary\s*|supp\.?\s*)?fig(?:ure)?\.?[\s._-]*", "", tail, flags=re.I)
+    match = re.match(r"^(SI|S)?[\s._-]*(\d+)", rest, re.I) or re.search(r"(?:^|[\s._-])(SI|S)[\s._-]*(\d+)", tail, re.I)
     if match:
         marker, digits = match.group(1), match.group(2)
-        return f"S{digits}" if marker else digits
-    return re.sub(r"[^\d]", "", figure_id) or "1"
+        result = f"S{digits}" if marker else digits
+    else:
+        digits_only = re.sub(r"[^\d]", "", tail) or re.sub(r"[^\d]", "", str(figure_id))
+        result = digits_only or "1"
+    if not re.fullmatch(r"S?\d+", result):
+        return "1"
+    return result
 
 
 def import_table_data(
@@ -354,6 +392,8 @@ def import_table_data(
 
     rows = _load_table_file(file_path)
     panels = parse_statistics_table(rows, stat_test=stat_test)
+    if not panels or all(not p.get("groups") for p in panels):
+        raise ValueError("表格中未解析出有效分组或数据面板")
 
     # 构造 clean panels（去掉内部使用的 _raw_group_data）
     clean_panels = []
@@ -379,12 +419,15 @@ def import_table_data(
         "panels": clean_panels,
     }
 
-    # 确定输出路径
+    # 确定输出路径（默认严格落在 <root>/figure_analysis/ 内）
     fig_num = _extract_fig_num(figure_id)
     if not output_md:
-        fig_analysis_dir = root_dir / "figure_analysis"
+        fig_analysis_dir = (root_dir / "figure_analysis").resolve()
         fig_analysis_dir.mkdir(parents=True, exist_ok=True)
-        output_md = fig_analysis_dir / f"figure_{fig_num}.md"
+        candidate_md = (fig_analysis_dir / f"figure_{fig_num}.md").resolve()
+        if not str(candidate_md).startswith(str(fig_analysis_dir) + os.sep):
+            raise ValueError(f"输出路径非法逃逸 figure_analysis/: {candidate_md}")
+        output_md = candidate_md
     else:
         output_md = Path(output_md).resolve()
         output_md.parent.mkdir(parents=True, exist_ok=True)
@@ -399,10 +442,13 @@ def import_table_data(
         output_json.parent.mkdir(parents=True, exist_ok=True)
         output_json.write_text(json.dumps(figure_entry, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    state_dir = (root_dir / ".state").resolve()
     slug = re.sub(r"[^a-z0-9_]+", "_", figure_id.lower()).strip("_") or "figure"
-    temp_json_path = (root_dir / ".state" / f"temp_{slug}.json").resolve()
+    temp_json_path = (state_dir / f"temp_{slug}.json").resolve()
+    if not str(temp_json_path).startswith(str(state_dir) + os.sep):
+        temp_json_path = (state_dir / f"temp_figure_{fig_num}.json").resolve()
     if register_state or output_json is None:
-        temp_json_path.parent.mkdir(parents=True, exist_ok=True)
+        state_dir.mkdir(parents=True, exist_ok=True)
         temp_json_path.write_text(json.dumps(figure_entry, ensure_ascii=False, indent=2), encoding="utf-8")
 
     registered = False
@@ -448,11 +494,20 @@ def main() -> int:
     args = parser.parse_args()
 
     table_p = Path(args.table)
-    if not table_p.exists():
-        sys.stderr.write(f"[data_table_importer] 表格文件不存在: {table_p}\n")
+    if not table_p.exists() or not table_p.is_file():
+        sys.stderr.write(f"[data_table_importer] 表格文件不存在或非普通文件: {table_p}\n")
+        return 2
+    if table_p.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        sys.stderr.write(
+            f"[data_table_importer] 不支持的文件扩展名 '{table_p.suffix}'（仅支持 .csv, .tsv, .json）: {table_p}\n"
+        )
         return 2
 
     root_p = Path(args.root).resolve()
+    if root_p.exists() and not root_p.is_dir():
+        sys.stderr.write(f"[data_table_importer] --root 必须指向目录，而非普通文件: {root_p}\n")
+        return 2
+
     out_md = Path(args.output_md) if args.output_md else None
     out_json = Path(args.output_json) if args.output_json else None
 
