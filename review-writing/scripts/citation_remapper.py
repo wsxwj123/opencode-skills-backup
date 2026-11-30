@@ -7,12 +7,18 @@ sequence verification.
 
 Key capabilities:
 1. Scan markdown documents (or drafts/ directory) for citations [n], [n,m], [n-m].
-2. Determine global renumbering mapping {old_id: new_id} ordered strictly by first appearance.
-3. Two-phase atomic --remap: preflight-validate all markdown/index/matrix files in memory
-   before touching disk (zero writes on any error, exit 2), then atomically replace modified
-   files via same-directory temporary files + os.replace().
-4. Synchronize literature_index.json and literature_matrix.json when provided.
-5. Verify sequence continuity (--check is strictly read-only; --allow-subset permits gaps).
+2. --remap needs --drafts-dir and --index and takes no --file. Index and matrix must sit in the
+   data/ directory next to --drafts-dir. Files are processed in numeric file-name order.
+3. Each draft is split into body and `References` blocks. A body bracket counts as a citation
+   only when every number is registered in the index and, if the draft has a reference block,
+   listed in that block. Anything else stops the run: zero writes, exit 2, each place reported
+   with file and line.
+4. One mapping covers every registered id: cited ids get 1..k by first appearance, the rest
+   follow in ascending order. Body, reference blocks, index and matrix use this mapping once each.
+5. Writes go through same-directory temp files. All temp files are written first, then the
+   targets are replaced one by one. A failure restores the targets already replaced.
+6. Verify sequence continuity (--check is strictly read-only; --allow-subset permits gaps).
+   With --index, --check also lists the brackets that --remap would refuse.
 
 This script does NOT modify or replace frozen scripts (check_global_citation_sequence.py,
 consolidate_references.py). It operates alongside them to resolve deadlocks.
@@ -496,12 +502,53 @@ def _read_json_file(path: Path, label: str) -> Tuple[str, Any]:
     return raw, data
 
 
-def collect_citations_in_order(
-    files: List[Path],
-) -> Tuple[List[int], List[int]]:
-    """Scan files in given order and extract all citation mentions and unique first-appearance order."""
-    loaded = _read_markdown_texts(files)
-    return _collect_citations_from_texts([text for _, text in loaded])
+def _check_brackets_against_index(
+    loaded_md: List[Tuple[Path, str]],
+    index_path: Path,
+    drafts_dir: Optional[Path],
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """Read-only bracket validation for --check.
+
+    Returns the unresolved places. When the index cannot serve as a registry, returns an empty
+    list and the reason the validation was skipped.
+    """
+    try:
+        _, idx_data = _read_json_file(index_path, "index")
+        _, idx_list = _extract_json_list_container(idx_data, ("papers",), "index", index_path)
+    except PreflightInputError as exc:
+        return [], str(exc)
+    registered, _ = _registered_ids(idx_list)
+    if not registered:
+        return [], f"Index {index_path} has no entry with an integer global_id."
+    parsed = [(path, text, *_split_body_and_refs(text)) for path, text in loaded_md]
+    unresolved, _, _ = _validate_brackets(parsed, registered, drafts_dir)
+    return unresolved, None
+
+
+def _remap_hint_command(drafts_dir_arg: Optional[str]) -> str:
+    """Build the --remap command shown by --check. --matrix is added when a matrix file holds rows."""
+    data_dir = Path(drafts_dir_arg).resolve().parent / "data" if drafts_dir_arg is not None else Path("data")
+    command = "python3 scripts/citation_remapper.py --drafts-dir drafts --index data/literature_index.json"
+    for name in _CANDIDATE_MATRIX_NAMES:
+        if _matrix_nonempty(data_dir / name):
+            command += f" --matrix data/{name}"
+            break
+    return command + " --remap"
+
+
+def _remap_argument_problem(args: argparse.Namespace) -> Optional[str]:
+    """Return why the --remap arguments are refused, or None when they are acceptable."""
+    if args.files:
+        return "--remap does not accept --file. It rewrites every markdown file under --drafts-dir."
+    if args.drafts_dir is None:
+        return "--remap requires --drafts-dir."
+    if not args.index:
+        return "--remap requires --index."
+    data_dir = Path(args.drafts_dir).resolve().parent / "data"
+    for flag, value in (("--index", args.index), ("--matrix", args.matrix)):
+        if value and Path(value).resolve().parent != data_dir:
+            return f"{flag} must point to a file inside the data/ directory next to --drafts-dir: {data_dir}"
+    return None
 
 
 def _collect_citations_from_texts(texts: List[str]) -> Tuple[List[int], List[int]]:
@@ -927,6 +974,12 @@ def main() -> None:
         _emit_error("--check and --remap are mutually exclusive.", args.json_output)
         sys.exit(2)
 
+    if args.remap:
+        argument_problem = _remap_argument_problem(args)
+        if argument_problem is not None:
+            _emit_error(argument_problem, args.json_output)
+            sys.exit(2)
+
     try:
         target_files = _resolve_target_files(args)
     except PreflightInputError as exc:
@@ -996,12 +1049,25 @@ def main() -> None:
 
     # --check or default inspection mode (strictly read-only)
     try:
-        mentions, _ = collect_citations_in_order(target_files)
+        loaded_md = _read_markdown_texts(target_files)
     except PreflightInputError as exc:
         _emit_error(str(exc), args.json_output)
         sys.exit(2)
 
+    mentions, _ = _collect_citations_from_texts([text for _, text in loaded_md])
     valid, seq_info = check_sequence(mentions, allow_subset=args.allow_subset)
+
+    # With --index, list brackets that --remap would refuse. The exit code stays as it was.
+    unresolved: List[Dict[str, Any]] = []
+    skipped_reason: Optional[str] = None
+    if index_path is not None:
+        unresolved, skipped_reason = _check_brackets_against_index(
+            loaded_md, index_path, Path(args.drafts_dir) if args.drafts_dir is not None else None
+        )
+        seq_info["unresolved"] = unresolved
+        if skipped_reason is not None:
+            seq_info["unresolved_skipped"] = skipped_reason
+
     if args.json_output:
         print(json.dumps(seq_info, indent=2, ensure_ascii=False))
     else:
@@ -1016,9 +1082,13 @@ def main() -> None:
             else:
                 print(f"  [CRITICAL] Missing sequence numbers: {seq_info['missing']}")
                 print(
-                    "  Tip: run 'python3 scripts/citation_remapper.py --remap' "
+                    f"  Tip: run '{_remap_hint_command(args.drafts_dir)}' "
                     "to automatically renumber [1..M]"
                 )
+        for item in unresolved:
+            print(f"  [WARN] {_format_unresolved(item)}")
+        if skipped_reason is not None:
+            print(f"  [WARN] bracket validation skipped: {skipped_reason}")
         if seq_info["min_id"] and seq_info["min_id"] != 1 and not args.allow_subset:
             print(f"  [WARNING] Sequence starts at {seq_info['min_id']}, expected 1")
         if seq_info["reused"]:
