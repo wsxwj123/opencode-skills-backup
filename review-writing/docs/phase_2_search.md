@@ -12,12 +12,16 @@
    python3 scripts/state_manager.py append-search-log --section X.X --query "<QUERY>" --database pubmed --n-hits N_HITS --n-screened N_SCREENED
    ```
 4. 相关性筛选（剔除 `language`/`off_topic`/`quality`/`outdated`）后写入 `tmp/papers_X_X.json`。
-5. 写入文献库（二选一，`related_sections` 必须为数组）：
+5. 写入文献库（按模式二选一，`related_sections` 必须为数组），随后两种模式均须更新综合矩阵：
    ```bash
    # [Zotero] 写入自动去重并同步 literature_index.json
    python3 scripts/zotero_manager.py --add-batch --section "X.X" --papers tmp/papers_X_X.json --root-key ROOT_KEY --index data/literature_index.json
    # [None/EndNote]
    python3 scripts/state_manager.py append-literature --section X.X --papers tmp/papers_X_X.json --index data/literature_index.json --source-provider pubmed-cli
+   ```
+   公共必跑（Zotero 与 None/EndNote 同步 `data/literature_index.json` 后均须写入 `data/synthesis_matrix.json`，防 Phase 3 `prewrite_gate.py` 读到 0 条矩阵阻断）：
+   ```bash
+   # [全部模式共用] 写入/更新综合矩阵 data/synthesis_matrix.json
    python3 scripts/matrix_manager.py bootstrap --index data/literature_index.json --matrix data/synthesis_matrix.json --section X.X --round 1
    ```
 6. 联网反幻觉核验（红线，全部模式必跑）：
