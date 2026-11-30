@@ -79,11 +79,11 @@
 3. **撰写方式（守配额）**：
    - **默认主会话直写**至原子文件 `manuscripts/{Chapter}_{SectionID}_{Keyword}.md`，附 Vancouver 列表、Figure Legends 与 SI 闭环。
    - **复杂长节按需委派（配额 0–2 次）**：`delegate_write.py pack-prep` / `pack-write`（用 `PREP_PROMPT`/`WRITER_PROMPT`，输出 `[@key]`）→ `verify-write` → `new_refs` 过 `citation_guard --require-mcp` → `state_manager.py resolve-keys --file <节文件> --root . --in-place`。
-4. **节末确认与逐节收口门禁（关键节盲检配额 1–2 次 + 非关键节确定性签发）**：
-   - 展示字数、引用数、figure、新缩写、占位符待确认，禁连续自动写多节。
+4. **节末确认、落盘草稿检查点与逐节收口门禁（关键节盲检配额 1–2 次 + 非关键节确定性签发）**：
+   - 展示字数、引用数、figure、新缩写、占位符待确认，禁连续自动写多节；确认初稿落盘后**先打草稿检查点** `git_checkpoint.py commit [Project_Root] "[gsw] section <section_id> draft"`（满足盲检项 `G16` 要求的 commit 递增前置；无 git 环境则先 `snapshot`）。
    - **关键节**（核心 Results / Discussion）：委托独立子代理跑 `delegate_review.py pack/verify --checklist "[DOD_CHECKLIST]" --gate section-dod --return <返回.json> --section <section_id> --root <project_root>`（通过落 `.review_pass/<section_id>.json`；修 3 次仍败则回滚）。
    - **非关键节**（Methods / 辅助 Results / Intro 等，不占子代理配额）：跑确定性单节收口脚本 `python scripts/section_gate.py --root . --section <section_id> --file <节文件.md> --min-words 80 --json`（校验非空/字数/占位符/AI 禁用三标点；exit 0 原子签发 `.review_pass/<section_id>.json` 供下节 `prewrite_gate.py` 与 F10 放行，exit 1 失败并强制清除旧标记）。
-5. **收口**：确认后落盘 → `write-cycle --section [section_id] --finalize --refs-confirmed --sync-literature --sync-apply --strict-references --summary "<摘要>"` → `git_checkpoint.py commit [Project_Root] "[gsw] section <section_id> done"`。
+5. **收口**：门禁通过后跑 `write-cycle --section [section_id] --finalize --refs-confirmed --sync-literature --sync-apply --strict-references --summary "<摘要>"`；若盲检或门禁阶段有修改，再补交一次检查点 `git_checkpoint.py commit [Project_Root] "[gsw] section <section_id> done"`。
 6. **摘要 (`/abstract`)**：全正文完成后写 `manuscripts/01_Abstract.md`（≤250 词，含定量结果，禁引 `[n]`，缩写独立首展）。
 
 ---
