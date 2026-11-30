@@ -114,8 +114,8 @@
       "items": [
         {
           "id": "N10",
-          "name": "H/O/RC/KSQ 1:1 映射",
-          "check": "H/O/RC/KSQ 1:1 映射无交叉（consistency_mapper validate --phase 2 V-01~V-05 全 PASS）",
+          "name": "H/O/RC/KSQ 1:N 拓扑覆盖",
+          "check": "H/O/RC/KSQ 1:N 拓扑覆盖完整（无孤立或悬空节点，consistency_mapper validate --phase 2 V-01~V-05 全 PASS）",
           "script": "python scripts/consistency_mapper.py --path data/consistency_map.json validate --phase 2",
           "nsfc_bound": "HRCK-V-RULES"
         },
@@ -141,7 +141,7 @@
         {
           "id": "N14",
           "name": "去AI-P2",
-          "check": "humanizer_zh.py scan 带 --allow-cn-numbered 开关运行后无 ERROR，rhythm-check 的 cn_sentence_too_long 为软提醒(机制类长句已豁免、非机制类过长酌情拆分)、不阻断；2.1/2.2/2.4/2.5/2.7 里中文括号编号的 cn_numbered_list WARNING 属例外，带开关后不再报出；分项行与年度计划行的第一个冒号带开关后不报，同一行里其后的冒号与其它行的解释性冒号照报 ERROR，必须改（放行范围见 references/workflow-p0-p2.md 的分项与年度计划的冒号放行一条）；被放行的冒号前必须是主题词或小标题，不是完整句，也不是换句话说这类套话，不符合的按解释性冒号处理，必须改；`-`、`*`、`1.` 的列表 WARNING 必须改",
+          "check": "humanizer_zh.py scan 带 --allow-cn-numbered 开关运行后无 ERROR，rhythm-check 的 cn_sentence_too_long 为软提醒(机制类长句已豁免、非机制类过长酌情拆分)、不阻断；2.1/2.2/2.4/2.5/2.7 里中文括号编号的 cn_numbered_list WARNING 属例外，带开关后不再报出；分项行与年度计划行的第一个冒号带开关后不报，同一行里其后的冒号与其它行的解释性冒号照报 ERROR，必须改（放行范围见 references/workflow-write.md 的分项与年度计划的冒号放行一条）；被放行的冒号前必须是主题词或小标题，不是完整句，也不是换句话说这类套话，不符合的按解释性冒号处理，必须改；`-`、`*`、`1.` 的列表 WARNING 必须改",
           "script": "python scripts/humanizer_zh.py scan sections/P2_研究内容.md --allow-cn-numbered"
         },
         {
@@ -153,7 +153,7 @@
         {
           "id": "N16",
           "name": "V-06/V-07/V-09/V-11 延迟标注，V-12 归 Phase 3",
-          "check": "V-06（M→F）/V-07（F来源）/V-09（预算追溯）/V-11（代表作匹配）依赖 F/预算字段，本阶段用 validate --phase 2 即不输出其结论，强制点在 Phase 7 gate-check；V-12（备选路线）只依赖 M.alternative_plan，自 Phase 3 起进入 --phase 3 集合为 ERROR 硬门控，不属于 Phase 7 才首验之列",
+          "check": "V-06（M→F）/V-07（F来源）/V-09（预算追溯）/V-11（代表作匹配）依赖 F/预算字段，本阶段用 validate --phase 2 即不输出其结论，强制点在 Phase 7 gate-check；V-12（备选路线）自 Phase 3 起进入 --phase 3 集合为 ERROR 硬门控，仅强制核心/高风险方法（is_key_risk=true 强制要求，常规成熟技术 via is_routine=true 或内置关键词自动豁免），不属于 Phase 7 才首验之列",
           "nsfc_bound": "HRCK-V-RULES"
         },
         {
@@ -236,7 +236,7 @@
         {
           "id": "N25",
           "name": "P3 一致性未引入新矛盾",
-          "check": "H/O/RC/KSQ 与 P1/P2 一致性未因 P3 新增内容产生新矛盾，且 V-12 备选路线已就位（consistency_mapper validate --phase 3 仍 PASS）",
+          "check": "H/O/RC/KSQ 与 P1/P2 一致性未因 P3 新增内容产生新矛盾，且 V-12 核心/高风险方法备选路线已就位（常规成熟技术 via is_routine=true 或内置关键词自动豁免，高风险 via is_key_risk=true 强制；consistency_mapper validate --phase 3 仍 PASS）",
           "script": "python scripts/consistency_mapper.py --path data/consistency_map.json validate --phase 3",
           "nsfc_bound": "HRCK-V-RULES"
         },
@@ -421,7 +421,7 @@
         {
           "id": "N44",
           "name": "V-01~V-12 全量验证",
-          "check": "consistency_mapper.py validate V-01~V-12 全量验证 PASS（V-06/V-07/V-09/V-11 首次强制执行；V-12 自 Phase 3 起已强制，此处复验）",
+          "check": "consistency_mapper.py validate V-01~V-12 全量验证 PASS（V-06/V-07/V-09/V-11 首次强制执行；V-12 核心/高风险方法备选路线自 Phase 3 起强制，常规成熟技术 via is_routine=true 或内置关键词自动豁免，高风险 via is_key_risk=true 强制，此处复验）",
           "script": "python scripts/consistency_mapper.py --path data/consistency_map.json validate",
           "nsfc_bound": "HRCK-V-RULES"
         },
@@ -466,7 +466,7 @@
         {
           "id": "N50",
           "name": "V-12 备选路线",
-          "check": "每条主研究路线（M）含 ≥1 条备选方案或风险应对措施",
+          "check": "每条核心/高风险主研究路线（M，含 is_key_risk=true）须含 ≥1 条备选方案或风险应对措施（常规成熟技术 via is_routine=true 或内置关键词自动豁免）",
           "script": "python scripts/consistency_mapper.py --path data/consistency_map.json validate"
         },
         {
@@ -485,6 +485,12 @@
           "name": "检查点已落",
           "check": "本 Phase 已落版本检查点:git 可用时 git_checkpoint.py status 的 commit 数随 Phase 递增;git 不可用时已生成 snapshot。二者满足其一",
           "script": "python3 scripts/git_checkpoint.py status ."
+        },
+        {
+          "id": "N69",
+          "name": "图文表参综合页数估算",
+          "check": "基于正文字数、插图数、表格数与参考文献篇数执行综合排版页数估算（word_counter.py page-estimate --detailed），核对 is_warning 与预警线，避免合并排版后突破页数上限",
+          "script": "python3 scripts/word_counter.py page-estimate <total_words> --figures <N> --tables <N> --refs <N> --detailed"
         }
       ]
     },
