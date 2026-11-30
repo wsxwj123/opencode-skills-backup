@@ -42,6 +42,8 @@ REQUIRED_SCRIPTS = [
     "citation_guard.py",
     "validate_citations.py",
     "check_global_citation_sequence.py",
+    "citation_remapper.py",  # Phase 4 原子重排 [1..M] 与断号预检
+    "section_gate.py",  # Phase 3 逐节单文件确定性硬检与 .review_pass 签发
     "citation_utils.py",
     "citation_guard_core.py",  # imported by citation_guard.py + validate_citations.py
     "state_manager.py",  # used in Phase 2.5 None Mode (reindex) + set-phase/complete-section
