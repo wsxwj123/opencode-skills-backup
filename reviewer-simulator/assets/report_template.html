@@ -412,6 +412,57 @@
             color: var(--text-strong);
         }
 
+        /* 3 人专业评审团标签与 Type A / B / C 抢救分级徽章 */
+        .reviewer-badge,
+        .remedy-tag {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 9px;
+            border-radius: 999px;
+            font-family: var(--font-display);
+            font-size: 0.75rem;
+            font-weight: 600;
+            letter-spacing: 0.03em;
+            margin-right: 6px;
+            vertical-align: middle;
+        }
+
+        .reviewer-r1 {
+            background: #e9f1ee;
+            color: #214e3d;
+            border: 1px solid #bfd3ca;
+        }
+
+        .reviewer-r2 {
+            background: #f5ede9;
+            color: #6f2c2f;
+            border: 1px solid #dfc4c5;
+        }
+
+        .reviewer-r3 {
+            background: #ebf0f5;
+            color: #2a475e;
+            border: 1px solid #c2d1df;
+        }
+
+        .remedy-type-a {
+            background: #eef5ee;
+            color: #2a5d34;
+            border: 1px solid #bfd8c3;
+        }
+
+        .remedy-type-b {
+            background: #faf3e4;
+            color: #7a5216;
+            border: 1px solid #e3cf9f;
+        }
+
+        .remedy-type-c {
+            background: #faebeb;
+            color: #7b2427;
+            border: 1px solid #e2b8b9;
+        }
+
         .tech-report-item {
             margin-bottom: 10px;
             border-left: 3px solid #596962;
@@ -649,26 +700,29 @@
 
     <section id="sec-7" class="critique-section">
         <h2>七、必须解决的核心问题</h2>
-        <p><em>以下问题均为关键缺陷，必须逐项响应并修正。</em></p>
+        <p><em>以下问题由 3 人专业评审团独立盲评并经事实核查汇总。每条核心缺陷按 Type A、Type B 与 Type C 标明抢救修复路径。</em></p>
         <ul class="critique-list">
-            <!-- 格式 (含抢救修复专区 Rescue Roadmap / Remedy Matrix):
+            <!-- 格式 (含 3 人评审团归口标签与 Type A/B/C 抢救修复矩阵):
             <li>
-                <div class=critique-title>【问题X】问题标题</div>
+                <div class=critique-title>
+                    <span class="reviewer-badge reviewer-r1">R1 方法学与统计</span>
+                    <span class="remedy-tag remedy-type-c">Type C 硬实验缺口</span>
+                    【问题X】问题标题
+                </div>
                 <div class=critique-content><strong>问题描述:</strong> 具体内容...</div>
                 <span class=evidence-anchor><strong>证据锚点:</strong> 具体位置...</span>
                 <div class=root-cause><strong>根源质询:</strong> 追问内容...</div>
                 <div class=response-strategy><strong>作者应对方案:</strong> 改进方案...</div>
-                <!-- 可选: 抢救修复路径 (Rescue Roadmap / Remedy Matrix) -->
                 <div class=rescue-roadmap>
-                    <strong>抢救路线图 (Rescue Roadmap):</strong>
+                    <strong>抢救修复矩阵 (Type A / Type B / Type C Remedy Matrix):</strong>
                     <div class=remedy-matrix>
                         <table class=remedy-table>
-                            <thead><tr><th>缺陷层级</th><th>修复措施 (Remedy Matrix)</th><th>预期效果与工作量</th></tr></thead>
-                            <tbody><tr><td>核心实验漏洞</td><td>补齐关键对照或补充材料验证</td><td>排除致命瑕疵 (1-2周)</td></tr></tbody>
+                            <thead><tr><th>缺陷类型</th><th>修复措施 (Remedy Matrix)</th><th>预期工作量与诚实红线</th></tr></thead>
+                            <tbody><tr><td>Type C</td><td>补齐关键对照或降级核心结论边界</td><td>高成本 (数周)；严禁杜撰实验或篡改数据</td></tr></tbody>
                         </table>
                     </div>
                 </div>
-            </li> 
+            </li>
             -->
             {{CRITICAL_ISSUES_HTML}}
         </ul>
@@ -714,8 +768,8 @@
     </section>
 
     <section id="sec-13" class="critique-section">
-        <h2>十三、作者逐条回复审稿意见草案</h2>
-        <p><em>以下回复草案必须覆盖第七部分与第八部分的全部意见，确保真实投稿场景可逐条应答。</em></p>
+        <h2>十三、修回抢救指引与回复技能路由</h2>
+        <p><em>代作者撰写逐条回复并非审稿人职责，本节默认汇总 Type A / Type B / Type C 抢救修复优先级并指引调用 reviewer-response-sci 生成正式回复包。</em></p>
         <div class="deep-analysis rebuttal">
             {{REBUTTAL_DRAFT_HTML}}
         </div>
@@ -724,7 +778,7 @@
     <footer>
         <div>由严苛审稿人模拟器生成 • {{GENERATION_TIMESTAMP}}</div>
         <div class="ip-notice">知识产权声明：本报告由 Reviewer Simulator 审稿模拟技能生成。</div>
-        <div class="template-meta">模板版本：RS-1.2.0 | 构建日期：2026-03-08</div>
+        <div class="template-meta">模板版本：RS-1.3.0 | 构建日期：2026-11-30</div>
     </footer>
 </main>
 

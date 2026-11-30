@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## [2.30.0] - 2026-11-30
+
+option3-streamline P0 止血与 P1 极致精简重构：
+- 新增正向语义统一事实核查脚本 `scripts/fact_verify.py`（`pack` 盲检字段白名单隔离，强制剥离 `severity`/`reasoning`/`finding`/`recommendation`；`verify` 严格要求正向小写三态 `confirmed`/`refuted`/`uncertain`，结构合规恒 exit 0，含零疑点工作流旁路，替代原先 4 次反极性核查）。
+- 接通 `scripts/si_index.py` 作为第 5 静态锚并在 `SKILL.md` 第一步增加可选补充材料（SI）输入，修正 `(2b)` 核验规则禁止在提供 SI 时无条件剔除 `si_methods_missing` 与 `missing_in_si` 虚引指控；统一 `supplementary_index.json` 输出结构与 stdout 单行 JSON（含 `output_file` 与 `summary`）。
+- 8 视角 + 4 反向验证 + DoD（13 次子代理）收敛为 5 阶段主线 + 5 次子代理预算（3 人专业评审团 R1/R2/R3 + 1 次 `fact_verify.py` + 1 次 `report-dod` 盲检）。
+- 更新 `assets/report_template.html`（清除第 718 行强制回复草案旧文案，接入 3 人评审团标签、Type A/B/C 抢救修复矩阵样式与 `reviewer-response-sci` 路由指路，保留 21 占位符无损）并刷新 `scripts/regression_baseline.json`。
+- 清理 `references/dod_checklist.json` 全部 4 处 `~/.claude/skills/` 硬编码运行期路径为 `$SKILL_DIR/scripts/...` 并同步 `B8`。
+- `SKILL.md` 压至 ≤18 KB，13 份碎片 `references/` 精确合并为 5 份（`dod_checklist.json`、`review_rubric.md`、`review-panel-and-anchors.md`、`review-verification.md`、`review-report-spec.md`）。
+
 ## [2.29.16] - 2026-08-20
 
 第二十六轮（中文 Windows 兼容，两条外部用户实证的上游 bug）：① `install_gate_hook.py` 选解释器由"只判在不在 PATH"改成"先实跑一次再定"——Windows 商店那个 0 字节 `python3.exe` 占位程序在 PATH 里存在、实跑 rc=9009，此前会被选中，导致门禁三个钩子静默失效且不报错；② `env_preflight.py` / `proofread_report.py` / `install_gate_hook.py`的 subprocess 文本调用补 `encoding="utf-8", errors="replace"`——`text=True` 缺 `encoding=` 时按 locale 解码，cp936 中文 Windows 下遇 UTF-8 输出即 `UnicodeDecodeError`。判定逻辑与输出格式零改动。
