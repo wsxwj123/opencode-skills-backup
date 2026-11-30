@@ -434,7 +434,7 @@ def main() -> int:
     p_merge.add_argument("--only", default="", help="Comma-separated section filenames or aliases, e.g. P1_立项依据.md,P2,REF_参考文献.md")
     p_merge.add_argument("--root", default=None, help=root_help)
 
-    p_docx = sub.add_parser("merge-docx")
+    p_docx = sub.add_parser("merge-docx", formatter_class=argparse.RawTextHelpFormatter)
     p_docx.add_argument("--input", default="output/申请书_合并.md")
     p_docx.add_argument("--output", default="output/申请书_合并.docx")
     p_docx.add_argument("--root", default=None, help=root_help)
