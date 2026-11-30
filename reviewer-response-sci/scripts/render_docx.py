@@ -17,7 +17,7 @@ if _SCRIPT_DIR not in sys.path:
 from rebuttal_rules import configure_utf8_stdio, is_no_change_text  # noqa: E402
 
 EMPTY_EMAIL_SHA256 = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-_PLACEHOLDER_MARKERS = ("待ai", "ai_fill_required", "not provided by user")
+_PLACEHOLDER_MARKERS = ("待ai", "ai_fill_required", "not provided by user", "[todo:")
 
 
 class RenderInputError(Exception):
@@ -411,8 +411,11 @@ def build_response_docx(
 
                 if not is_no_change and revised_en:
                     loc = content.get("atomic_location", {})
-                    m_uid = loc.get("manuscript_unit_id", "") if isinstance(loc, dict) else ""
-                    loc_suffix = f" (Location: {m_uid})" if m_uid and str(m_uid).lower() != "none" else ""
+                    raw_heading = loc.get("manuscript_heading_context", "") if isinstance(loc, dict) else ""
+                    heading = raw_heading.strip() if isinstance(raw_heading, str) else ""
+                    if heading.lower() in {"", "none", "n/a"}:
+                        heading = ""
+                    loc_suffix = f" ({heading})" if heading else ""
                     _add_callout_box(
                         doc,
                         revised_en,
