@@ -136,7 +136,7 @@ description: 用于模拟高标准学术同行评审，对医学、生物、药�
    - `python "$SKILL_DIR/scripts/proofread_report.py" <报告HTML路径>`（软体检，恒 exit 0）
    - 前两条任一失败不得静默改完直接交付，须向用户报告具体失败项；脚本不可用时须在报告头部注明人工核查声明。
 3. **DoD 独立盲检（1 次子代理，以 `references/dod_checklist.json` gate=`report-dod` 13 项为唯一真源）**：
-   - `python "$SKILL_DIR/scripts/delegate_review.py" pack --checklist "$SKILL_DIR/references/dod_checklist.json" --gate report-dod --files <报告HTML路径>`
+   - `python "$SKILL_DIR/scripts/delegate_review.py" pack --checklist "$SKILL_DIR/references/dod_checklist.json" --gate report-dod --workdir "$WORKROOT" --files <报告HTML路径> <原稿路径> [SI路径] [literature_index.json]`
    - 派 **1 名独立盲检子代理**（无本次审稿上下文）逐项核验并返回 JSON 数组（派不出独立子代理时按降级告警交回用户人工核验）。
    - `python "$SKILL_DIR/scripts/delegate_review.py" verify --checklist "$SKILL_DIR/references/dod_checklist.json" --gate report-dod --return <返回.json>`；**必须 exit 0**（含 A1/A2/B1–B11），未过不得出具报告。
 4. **🛑 硬人肉关 2：DoD 停（交付确认）**：

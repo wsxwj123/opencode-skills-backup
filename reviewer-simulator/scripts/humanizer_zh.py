@@ -3,6 +3,14 @@
 
 from __future__ import annotations
 
+import sys as _sys
+
+try:
+    _sys.stdout.reconfigure(encoding="utf-8")
+    _sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 import argparse
 import json
 import re
@@ -79,6 +87,77 @@ EXPLANATORY_COLON_PATTERN = (
     "将'概念：解释'改为'概念是指X'或融入句子，冒号仅用于列表引导/标题/比例",
 )
 
+# 审稿报告明确规定的结构化标签前缀（命中这些标签前缀的冒号豁免 explanatory_colon）
+REVIEW_LABEL_PREFIXES = frozenset(
+    {
+        "位置",
+        "问题描述",
+        "证据锚点",
+        "根源质询",
+        "作者应对方案",
+        "修改建议",
+        "致命问题",
+        "核心问题",
+        "次要建议",
+        "综合建议",
+        "审稿结论",
+    }
+)
+
+# 明确原文回引语境短语（用于豁免 SCARE_QUOTE_PATTERN 对 2-8 字中文短引的误报）
+QUOTE_CONTEXT_PHRASES = (
+    "原文",
+    "稿件",
+    "证据锚点",
+    "引自",
+    "文中写",
+)
+
+# 图表回引指代（精准匹配图/表编号或图表方位词，避免被"表明/表型/试图"等非图表词绕过）
+_FIGURE_TABLE_REF_RE = re.compile(
+    r"(?:[主附见如在]?[表图]\s*(?:[SＳ]?\d+|[一二三四五六七八九十]+|[中内注头格示例列栏])"
+    r"|[附主][表图]|图表|[表图](?=[：:称写标示]))"
+)
+_SENTENCE_BREAK_RE = re.compile(r"[。！？!?]")
+_TRAILING_CN_RE = re.compile(r"([一-鿿]+)$")
+_EVIDENCE_LINE_HEAD_RE = re.compile(r"^\s*(?:[\-\*•\d\.、（）\(\)【】\[\]]+\s*)*证据锚点\s*[：:]")
+
+
+def _is_review_label_colon(before_colon: str) -> bool:
+    """判断冒号前紧邻的完整中文词段是否属于审稿报告规定的结构化标签前缀。"""
+    m = _TRAILING_CN_RE.search(before_colon)
+    return bool(m and m.group(1) in REVIEW_LABEL_PREFIXES)
+
+
+def _has_citation_marker(segment: str) -> bool:
+    if any(kw in segment for kw in QUOTE_CONTEXT_PHRASES):
+        return True
+    return bool(_FIGURE_TABLE_REF_RE.search(segment))
+
+
+def _is_quote_citation_context(text: str, start: int, end: int) -> bool:
+    """判断引号命中是否处于明确原文回引语境（同句含回引线索，或整行以证据锚点标签领起）。"""
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end == -1:
+        line_end = len(text)
+    line = text[line_start:line_end]
+    rel_start = start - line_start
+    rel_end = end - line_start
+
+    # 证据锚点结构化字段整行均视为回引语境
+    if _EVIDENCE_LINE_HEAD_RE.match(line[:rel_start]):
+        return True
+
+    # 提取当前行内包含本次引号命中的单句（避免跨句把前句的"稿件/表1"泄露给后句真 scare quotes）
+    sent_start = 0
+    for sep in _SENTENCE_BREAK_RE.finditer(line, 0, rel_start):
+        sent_start = sep.end()
+    next_sep = _SENTENCE_BREAK_RE.search(line, rel_end)
+    sent_end = next_sep.start() if next_sep else len(line)
+    sentence = line[sent_start:sent_end]
+    return _has_citation_marker(sentence)
+
 
 def scan_text(text: str, allow_lists: bool = False) -> dict:
     issues = []
@@ -133,8 +212,10 @@ def scan_text(text: str, allow_lists: bool = False) -> dict:
             }
         )
 
-    # B2：scare quotes（硬门禁，禁止使用：severity=ERROR，命中即阻断；启发式，可能有少量误报）
+    # B2：scare quotes（硬门禁，禁止使用：severity=ERROR，命中即阻断；豁免明确原文回引语境短引）
     for m in re.finditer(SCARE_QUOTE_PATTERN[0], text):
+        if _is_quote_citation_context(text, m.start(), m.end()):
+            continue
         issues.append(
             {
                 "severity": "ERROR",
@@ -145,16 +226,23 @@ def scan_text(text: str, allow_lists: bool = False) -> dict:
             }
         )
 
-    # B3：解释性冒号（跳过行首，避免误杀标题）
+    # B3：解释性冒号（跳过行首标题、数字比例与审稿报告结构化标签前缀）
+    colon_rx = re.compile(EXPLANATORY_COLON_PATTERN[0])
     for i, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
         # 排除：标题行（以#开头）、纯列表/表格行、行尾冒号（列表引导）
         if stripped.startswith("#") or stripped.endswith("：") or stripped.endswith(":"):
             continue
-        for m in re.finditer(EXPLANATORY_COLON_PATTERN[0], stripped):
-            # 排除数字比例（如 3：1）和时间格式
-            before_colon = stripped[: m.start() + m.group(0).index("：")]
-            if re.search(r"\d$", before_colon):
+        pos = 0
+        while pos < len(stripped):
+            m = colon_rx.search(stripped, pos)
+            if not m:
+                break
+            colon_idx = m.start() + m.group(0).index("：")
+            before_colon = stripped[:colon_idx]
+            # 排除数字比例（如 3：1）、时间格式及审稿报告结构化标签前缀
+            if re.search(r"\d$", before_colon) or _is_review_label_colon(before_colon):
+                pos = colon_idx + 1
                 continue
             issues.append(
                 {
@@ -166,6 +254,7 @@ def scan_text(text: str, allow_lists: bool = False) -> dict:
                     "suggestion": EXPLANATORY_COLON_PATTERN[2],
                 }
             )
+            pos = m.end()
 
     return {"count": len(issues), "issues": issues}
 
