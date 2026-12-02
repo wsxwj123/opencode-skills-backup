@@ -12,6 +12,11 @@ Check mode (default) runs 4 deterministic O(1) single-file checks in an isolated
 Finalize mode (--finalize --checklist <dod_checklist.json>) verifies this section's blind-review
 return file through delegate_review.py verify and signs the marker off.
 
+Manual release mode (--manual-release "<reason>") is for a section, the last one included, that
+the user ruled may skip the blind review. It needs a gate_passed or reviewed marker whose
+file_sha256 equals the current draft, so the script checks are never waived. It cannot be combined
+with --finalize.
+
 --file must sit inside <root>/drafts/ and be named section_<n>(_<n>)*.md with the same numbers as
 --section. --section is dotted numbers without leading zeros (1.1 for section_01_01.md).
 
@@ -21,8 +26,9 @@ Marker contract (<root>/.review_pass/<section>.json, consumed by prewrite_gate.p
     checks passed, blind review pending. Written by check mode.
   - passed=true, stage="reviewed", mode="section_gate_reviewed", file, file_sha256, review:
     the blind review passed for the draft with this fingerprint. Written by finalize mode only.
-  - passed=true, manual=true: manual release written by prewrite_gate.py. Check mode neither
-    changes nor deletes it while its file_sha256 equals the current draft fingerprint.
+  - passed=true, manual=true, reason, file, file_sha256: manual release written by
+    --manual-release here or by prewrite_gate.py. Check mode neither changes nor deletes it
+    while its file_sha256 equals the current draft fingerprint.
   - Check failure (exit 1) deletes the marker (reported as stale_marker_removed=true|false).
   - Check mode with an unchanged draft and an existing gate_passed or reviewed marker writes nothing.
   - Exit 2 (bad arguments, environment, unreadable files) never creates, changes or deletes a
@@ -31,6 +37,8 @@ Marker contract (<root>/.review_pass/<section>.json, consumed by prewrite_gate.p
 The return file is <root>/.review_return/<section>/.review_return_section-dod.json. Check mode
 deletes it whenever it writes a new gate_passed marker, so a verdict cannot outlive the draft it
 judged. Every finalize verification appends one line to <root>/.review_pass/SECTION_REVIEW_AUDIT.log.
+Every manual release appends one line to <root>/.review_pass/MANUAL_REVIEW_AUDIT.log, the file and
+line format prewrite_gate.py uses.
 """
 from __future__ import annotations
 
@@ -460,6 +468,65 @@ def cmd_finalize(
     return 0
 
 
+def cmd_manual_release(
+    reason: str, root: Path, section: str, file_rel: str, file_sha256: str, marker_path: Path
+) -> int:
+    """Manual release mode: the user ruled that this section may skip the blind review.
+
+    The script checks are not waived. The marker must be gate_passed or reviewed and carry the
+    fingerprint of the current draft. Writes the same marker shape and the same audit line as
+    prewrite_gate.py record_manual_review. The audit line is written before the marker.
+    """
+    marker = _read_marker(marker_path) or {}
+    stage = marker.get("stage")
+    base: Dict[str, Any] = {"section": section, "marker_path": str(marker_path)}
+
+    def refuse(code: str, message: str) -> int:
+        out = {"ok": False, "passed": False, **base, "code": code, "message": message}
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 1
+
+    if stage not in ("gate_passed", "reviewed"):
+        return refuse(
+            "gate_not_passed",
+            "No gate_passed or reviewed marker for this section. Run the check mode first.",
+        )
+    if marker.get("file_sha256") != file_sha256:
+        return refuse(
+            "draft_changed",
+            "The draft changed after the section gate passed. Run the check mode again.",
+        )
+
+    timestamp = datetime.now(timezone.utc).isoformat()
+    try:
+        log_path = marker_path.parent / "MANUAL_REVIEW_AUDIT.log"
+        with open(log_path, "a", encoding="utf-8", newline="\n") as handle:
+            # Whitespace runs are folded so that one release is always one line.
+            handle.write(
+                f"{timestamp}\tsection={section}\tmanual_review_override\treason={' '.join(reason.split())}\n"
+            )
+    except OSError as exc:
+        raise GateEnvError(
+            f"Cannot append to MANUAL_REVIEW_AUDIT.log: {exc}", "audit_log_unwritable"
+        ) from exc
+    marker_payload = {
+        "passed": True,
+        "manual": True,
+        "section": section,
+        "reason": reason,
+        "timestamp": timestamp,
+        "file": file_rel,
+        "file_sha256": file_sha256,
+    }
+    try:
+        _atomic_write_json(marker_path, marker_payload)
+    except OSError as exc:
+        raise GateEnvError(f"Cannot write marker {marker_path}: {exc}", "marker_unwritable") from exc
+    out = {"ok": True, "passed": True, "stage": "manual", **base, "reason": reason}
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Deterministic single-file per-section hard gate for review-writing."
@@ -495,11 +562,30 @@ def main() -> int:
         default=None,
         help="Path to dod_checklist.json (required with --finalize)",
     )
+    parser.add_argument(
+        "--manual-release",
+        default=None,
+        metavar="REASON",
+        help="Manual release mode: the user ruled that this section skips the blind review. "
+        "Needs a gate_passed or reviewed marker for the unchanged draft",
+    )
     args = parser.parse_args()
 
     # Phase 1: Strict input & environment validation (exit 2, NEVER touches .review_pass/)
     try:
         section = validate_section_id(args.section)
+
+        manual_reason: Optional[str] = None
+        if args.manual_release is not None:
+            if args.finalize:
+                raise GateEnvError(
+                    "--manual-release and --finalize cannot be used together.", "bad_arguments"
+                )
+            manual_reason = args.manual_release.strip()
+            if not manual_reason:
+                raise GateEnvError(
+                    "--manual-release requires a non-empty reason.", "manual_reason_required"
+                )
 
         if args.min_words < 1:
             raise GateEnvError(f"Invalid --min-words {args.min_words}: must be >= 1.")
@@ -536,6 +622,8 @@ def main() -> int:
 
         if args.finalize:
             return cmd_finalize(args.checklist, root, section, file_rel, file_sha256, marker_path)
+        if manual_reason is not None:
+            return cmd_manual_release(manual_reason, root, section, file_rel, file_sha256, marker_path)
 
         index_path = root / "data" / "literature_index.json"
         validate_literature_index(index_path)
