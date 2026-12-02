@@ -41,4 +41,5 @@
   ```bash
   python3 scripts/state_manager.py reindex --storyline outline.md --index data/literature_index.json --matrix data/synthesis_matrix.json
   ```
+  稿件方括号不合规时退出码 2，不写文件。
 更新阶段：`python3 scripts/state_manager.py set-phase --phase 2` + Checkpoint（`[review] Phase 2.5: dedup + global ID assigned`），进入 `docs/phase_3_writing.md`。

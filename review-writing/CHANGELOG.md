@@ -2,7 +2,7 @@
 
 ## [2.40.0] - 2026-11-30
 
-第三十轮（rw-repair 修复轮）。`citation_remapper.py --remap` 只把已登记且列入本节 `## References` 块的编号当引用，其余方括号一律拒绝并零写入；正文、参考文献块、索引、矩阵共用一张全量映射，写入失败可恢复，必须带 `--drafts-dir` 与 `--index`。`set-root-key` 拒绝空键，Phase 1 建树拆成查找、处置、写键三步。`section_gate.py` 核对稿件位置与节号，项目符号列表与禁用套话计失败，新增 `--finalize` 签发模式；通过标记与稿件指纹绑定，`prewrite_gate.py` 核对指纹。`dod_checklist.json` 新增按节闸口 `section-dod`（10 条），`manuscript-dod` 减为 22 项。每节恢复一次盲检，全稿子代理次数上限取消。已建项目须同步 14 个脚本，见 `docs/phase_3_writing.md`。钩子与 `delegate_review.py` 未改。
+第三十轮。`citation_remapper.py --remap` 只把已登记且列入本节 `## References` 块的编号当引用，其余方括号一律拒绝并零写入；正文、参考文献块、索引、矩阵共用一张全量映射，写入失败可恢复，必须带 `--drafts-dir` 与 `--index`。`state_manager.py reindex` 改稿走同一套校验与提交，不通过退出码 2 且不写文件。`set-root-key` 拒绝空键，Phase 1 建树拆成查找、处置、写键三步。`section_gate.py` 核对稿件位置与节号，项目符号列表与禁用套话计失败，新增 `--finalize` 签发模式与 `--manual-release`（任一节经用户裁决免盲检放行）；通过标记与稿件指纹绑定，`prewrite_gate.py` 核对指纹。`dod_checklist.json` 新增按节闸口 `section-dod`（10 条），`manuscript-dod` 减为 22 项。每节恢复一次盲检，全稿子代理次数上限取消。已建项目须同步 14 个脚本，见 `docs/phase_3_writing.md`。
 
 ## [2.39.0] - 2026-11-30
 
