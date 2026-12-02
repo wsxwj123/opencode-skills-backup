@@ -21,9 +21,15 @@
 CLI:
   python3 scripts/si_index.py --supplementary <si.md|si.docx> --project-root <dir> [--manuscript <main.md|main.docx>]
 
+输入要求：
+  文本文件须为 UTF-8（带不带 BOM 都可以）；脚本不自动尝试 GBK 等其他编码。
+
 退出码：
-  0 = 正常完成（含空文档）
-  2 = 输入参数/文件缺失/不支持类型/解析错误（fail-closed）
+  0 = 正常完成
+  2 = 失败（fail-closed）：输入参数/文件缺失/不支持类型/解析错误；文本不是 UTF-8；
+      补充材料或主文没有任何文字内容；补充材料有内容但未识别出任何附图附表、
+      而主文引用了补充图表（题注写法脚本不认识，或补充材料里确实没有，需人工核对）。
+      失败时 stderr 以“错误：”开头，stdout 不输出成功 JSON，不写 supplementary_index.json。
 """
 from __future__ import annotations
 
@@ -75,7 +81,15 @@ def strip_md_inline(text: str) -> str:
 
 def _read_text_rows(path: Path) -> list[dict[str, Any]]:
     try:
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        # 严格按 UTF-8 解码并去掉 BOM；解不出就报错，不用替换符凑出内容，也不猜其他编码
+        raw = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        print(
+            f"错误：文件 {path} 不是 UTF-8 编码，无法读取（{exc}）。"
+            "请用文本编辑器把它另存为 UTF-8 后重跑；脚本不自动尝试 GBK 等其他编码。",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     except OSError as exc:
         print(f"错误：无法读取文件 {path}：{exc}", file=sys.stderr)
         sys.exit(2)
@@ -221,11 +235,20 @@ def load_document_rows(path: Path) -> list[dict[str, Any]]:
 # 英文 SI 附图前缀（区分“带 Supplementary/Supplemental/Supporting/Suppl. 且 S 可选”与“普通 Fig./Figure 且必须带 S”）
 _EN_SUPP_WORDS = r"(?:Supplementary|Supplemental|Supporting|Suppl\.?|Supp\.?)"
 
+# 不带 Supplementary 前缀时，图表词必须先作为完整单词结束（后面有空白，或缩写带点），
+# 其后另有 S 才算补充图表。这样复数词尾的 s 不会被忽略大小写的匹配当成 S 前缀：
+# "Figures 2"、"FIGURES 4"、"Tables 1"、"Figs 5" 都是主文普通图表；
+# "Figure S1"、"Figures S1"、"Figs. S2"、"Fig.S3"、"Table S5" 才是补充图表。
+# 第三个分支只管无空格粘连写法 "FigureS1" / "TableS2"：这里区分大小写，
+# 要求图表词是首字母大写的单数形式、后面紧跟大写 S，"Figures1"、"FIGURES1" 不算。
+_EN_FIG_WORD_BEFORE_S = r"(?:(?:Figures?|Figs?)\s+|Figs?\.\s*|(?-i:Figure|Fig)(?=(?-i:S)\s*[-.]?\s*\d))"
+_EN_TAB_WORD_BEFORE_S = r"(?:(?:Tables?|Tabs?)\s+|Tabs?\.\s*|(?-i:Table|Tab)(?=(?-i:S)\s*[-.]?\s*\d))"
+
 # 行首定义（SI 文档中的附图/附表题注或条目）
 _SI_FIG_DEF_RE = re.compile(
     r"^(?:"
     r"(?:(?:" + _EN_SUPP_WORDS + r")\s+(?:Figures?|Figs?\.?)\s*S?\s*[-.]?\s*(\d+))"
-    r"|(?:(?:Figures?|Figs?\.?)\s*S\s*[-.]?\s*(\d+))"
+    r"|(?:" + _EN_FIG_WORD_BEFORE_S + r"S\s*[-.]?\s*(\d+))"
     r"|(?:(?:附图|补充图)\s*S?\s*[-.]?\s*(\d+))"
     r"|(?:图\s*S\s*[-.]?\s*(\d+))"
     r")(?:\s*[A-Za-z](?![A-Za-z]))?(?=$|[\s.:：,，;；\)\]）】\-–—])",
@@ -235,7 +258,7 @@ _SI_FIG_DEF_RE = re.compile(
 _SI_TAB_DEF_RE = re.compile(
     r"^(?:"
     r"(?:(?:" + _EN_SUPP_WORDS + r")\s+(?:Tables?|Tabs?\.?)\s*S?\s*[-.]?\s*(\d+))"
-    r"|(?:(?:Tables?|Tabs?\.?)\s*S\s*[-.]?\s*(\d+))"
+    r"|(?:" + _EN_TAB_WORD_BEFORE_S + r"S\s*[-.]?\s*(\d+))"
     r"|(?:(?:附表|补充表)\s*S?\s*[-.]?\s*(\d+))"
     r"|(?:表\s*S\s*[-.]?\s*(\d+))"
     r")(?:\s*[A-Za-z](?![A-Za-z]))?(?=$|[\s.:：,，;；\)\]）】\-–—])",
@@ -246,7 +269,7 @@ _SI_TAB_DEF_RE = re.compile(
 _SI_FIG_CITE_HEAD_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:"
     r"(?:" + _EN_SUPP_WORDS + r")\s+(?:Figures?|Figs?\.?)\s*(S?\s*[-.]?\s*\d+)"
-    r"|(?:Figures?|Figs?\.?)\s*(S\s*[-.]?\s*\d+)"
+    r"|" + _EN_FIG_WORD_BEFORE_S + r"(S\s*[-.]?\s*\d+)"
     r")|(?:附图|补充图)\s*(S?\s*[-.]?\s*\d+)"
     r"|图\s*(S\s*[-.]?\s*\d+)",
     re.IGNORECASE,
@@ -255,7 +278,7 @@ _SI_FIG_CITE_HEAD_RE = re.compile(
 _SI_TAB_CITE_HEAD_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:"
     r"(?:" + _EN_SUPP_WORDS + r")\s+(?:Tables?|Tabs?\.?)\s*(S?\s*[-.]?\s*\d+)"
-    r"|(?:Tables?|Tabs?\.?)\s*(S\s*[-.]?\s*\d+)"
+    r"|" + _EN_TAB_WORD_BEFORE_S + r"(S\s*[-.]?\s*\d+)"
     r")|(?:附表|补充表)\s*(S?\s*[-.]?\s*\d+)"
     r"|表\s*(S\s*[-.]?\s*\d+)",
     re.IGNORECASE,
@@ -548,11 +571,24 @@ def _si_sort_key(item_id: str) -> tuple[int, int]:
     return (kind_rank, int(m.group(1)) if m else 0)
 
 
+def _load_rows_or_exit(path: Path, role_name: str) -> list[dict[str, Any]]:
+    """读取文档行；没有任何有效内容（空文件、只有空白、docx 没有文字）时报错退出。"""
+    rows = load_document_rows(path)
+    if not rows:
+        print(
+            f"错误：{role_name}文件为空，没有读到任何文字内容：{path}。"
+            "请确认文件是否导出完整、是否选对了文件后重跑。",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    return rows
+
+
 def build_si_index(
     supplementary_path: Path,
     manuscript_path: Optional[Path] = None,
 ) -> dict[str, Any]:
-    si_rows = load_document_rows(supplementary_path)
+    si_rows = _load_rows_or_exit(supplementary_path, "补充材料")
     parsed = parse_supplementary(si_rows)
 
     si_fig_ids = set(parsed["figures"])
@@ -560,10 +596,24 @@ def build_si_index(
     has_methods = parsed["has_methods_section"]
 
     if manuscript_path is not None:
-        ms_rows = load_document_rows(manuscript_path)
+        ms_rows = _load_rows_or_exit(manuscript_path, "主文")
         ms_scan = scan_manuscript_si_references(ms_rows)
         cited_figs = set(ms_scan["cited_figures"])
         cited_tabs = set(ms_scan["cited_tables"])
+
+        # 补充材料有内容却一个附图附表都没认出，而主文引用了补充图表：
+        # 脚本分不清是题注写法不认识还是确实没有，不做差集、不下缺失结论，交人工核对。
+        if not si_fig_ids and not si_tab_ids and (cited_figs or cited_tabs):
+            cited_list = "、".join(sorted(cited_figs | cited_tabs, key=_si_sort_key))
+            print(
+                f"错误：补充材料 {supplementary_path} 有内容，但脚本没有识别出任何附图或附表题注，"
+                f"而主文引用了补充图表（{cited_list}）。有两种可能：① 题注写法脚本不认识"
+                "（脚本只认行首的 Figure S1、Table S1、Supplementary Figure 1、附图 1、补充表 1、图 S1 这类写法）；"
+                "② 补充材料里确实没有这些图表。脚本无法区分这两种情况，请人工核对补充材料的题注；"
+                "本次不生成 supplementary_index.json，也不给出缺失结论。",
+                file=sys.stderr,
+            )
+            sys.exit(2)
 
         missing_figs = cited_figs - si_fig_ids
         missing_tabs = cited_tabs - si_tab_ids
