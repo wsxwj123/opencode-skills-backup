@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## [2.31.0] - 2026-12-02
+
+table-si-fix，补充材料索引脚本 `scripts/si_index.py` 修复会生成错误缺失结论的缺陷：
+- 复数词尾不再当 S 前缀：题注与引用共四个识别正则要求图表词先作为完整单词结束、其后另有 S 才算补充图表。此前主文的 `Figures 2 and 3`、`Tables 1 and 2`、`FIGURES 4` 被读成 Figure S2、S3、S4 与 Table S2 并报缺失，补充材料里以 `Figures 2 and 3` 开头的行被登记成附图。`Figure S1`、`Figs. S2-S4`、`Supplementary Figure 5`、`Supplementary Tables 6 and 7` 与中文各形态的识别结果不变。
+- 文本按 UTF-8 严格解码并去掉 BOM：解不出时退出码 2，stderr 提示另存为 UTF-8，脚本不自动尝试 GBK 等其他编码。此前无法解码的字节被换成替换符继续处理，GBK 编码的补充材料会得到"全部缺失"；带 BOM 的文件第一行题注不被识别。
+- 补充材料或主文没有任何文字内容（空文件、只有空白、`.docx` 没有文字）时退出码 2。此前空补充材料退出码 0，并把主文引用的补充图表全部报为缺失。
+- 补充材料有内容但一个附图附表题注都没识别出、而主文引用了补充图表时退出码 2，stderr 说明两种可能（题注写法脚本不认识，或补充材料里确实没有）并要求人工核对。主文没有引用补充图表或没有传主文时照常成功。
+- 以上失败 stderr 均以 `错误：` 开头，stdout 不输出成功 JSON，不写 `supplementary_index.json`。文件头退出码说明同步。
+- `references/review-panel-and-anchors.md`：写明脚本退出码 2 时把 stderr 原文转告用户并等用户处理，不得按"未提供 SI"的从宽口径继续，也不得自行认定主文引用的补充图表全部缺失。
+
 ## [2.30.0] - 2026-11-30
 
 option3-streamline P0 止血与 P1 极致精简重构：

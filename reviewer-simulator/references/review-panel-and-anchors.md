@@ -36,6 +36,8 @@ python "$SKILL_DIR/scripts/methods_terms.py" --manuscript <稿件> --project-roo
 python "$SKILL_DIR/scripts/si_index.py" --supplementary <SI文件> --manuscript <主文> --project-root "$WORKROOT"
 ```
 
+`si_index.py` 退出码 2 时不会生成 `supplementary_index.json`（文本不是 UTF-8、SI 或主文为空、SI 有内容但一个附图附表题注都没识别出而主文引用了补充图表）。此时把 stderr 原文转告用户并等用户处理（把文件另存为 UTF-8、补全文件、或人工核对题注写法），不得按"未提供 SI"的从宽口径继续，也不得自行认定主文引用的补充图表全部缺失。
+
 | 锚脚本 | 产物（位于 `$WORKROOT`） | 权威度与消费方 | 降级规则 |
 |---|---|---|---|
 | `manuscript_index.py` | `figure_index.json`、`reference_index.json`、`abbreviation_index.json`、`manuscript_index.md` | 启发式索引；喂给 **R3**。`abbreviation_index.json` 的 `duplicate_definition` 走确定性软直报；`defined_count>=1` 供 R3 核异名混用；`undefined_use` 不消费。合法 `[]` 为有效结果、不告警。 | 缺失/损坏时 R3 降级纯全文语义跑并告警"缩写/索引锚缺失"。 |
