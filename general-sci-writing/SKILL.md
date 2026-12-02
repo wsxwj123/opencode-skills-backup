@@ -1,6 +1,6 @@
 ---
 name: general-sci-writing
-version: 2.39.0
+version: 2.40.0
 description: 用于从零撰写符合 Nature/Science/Cell 标准的 SCI 原始研究论文（Article 类型），适用于多学科。用户提供研究数据、统计表格、实验图或初稿，本技能以 7 阶段管道推进：初始化与定调、故事线与图集、文献检索与核验、数据导入/识图/统计/缩写、逐节撰写与摘要、全稿质控与合规门禁、投稿包与导出，全程执行反 AI 腔约束与文献真实性核验，不杜撰数据与参考文献。触发词：写论文、SCI论文、学术写作、科研写作、研究论文、学术投稿、投稿、write SCI paper、academic writing、draft paper、manuscript writing。路由说明：正式模拟审稿转 reviewer-simulator；退稿/返修同步改稿产修订 docx 转 revise-sci；仅撰写正式回复包转 reviewer-response-sci；整稿纯语言润色与目标刊风格对齐转 polish-sci；文献综述转 review-writing；SCI 转中文学位论文转 sci2doc。
 license: Proprietary
 ---
