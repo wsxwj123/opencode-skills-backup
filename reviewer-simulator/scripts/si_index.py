@@ -29,7 +29,8 @@ CLI:
   2 = 失败（fail-closed）：输入参数/文件缺失/不支持类型/解析错误；文本不是 UTF-8；
       补充材料或主文没有任何文字内容；补充材料有内容但未识别出任何附图附表、
       而主文引用了补充图表（题注写法脚本不认识，或补充材料里确实没有，需人工核对）。
-      失败时 stderr 以“错误：”开头，stdout 不输出成功 JSON，不写 supplementary_index.json。
+      脚本开始处理前先移除目录下已有的 supplementary_index.json，失败时 stderr 以“错误：”开头，
+      stdout 不输出成功 JSON，且不残留旧索引文件。
 """
 from __future__ import annotations
 
@@ -714,6 +715,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    project_root = Path(args.project_root)
+    if project_root.exists() and not project_root.is_dir():
+        print(f"错误：--project-root 必须是目录而非普通文件：{project_root}", file=sys.stderr)
+        return 2
+
+    out_path = project_root / "supplementary_index.json"
+    # 开始处理前先清除该目录下已有的旧索引，避免任意路径失败后旧结果被下游误用
+    if project_root.is_dir() and (out_path.exists() or out_path.is_symlink()):
+        try:
+            out_path.unlink()
+        except OSError as exc:
+            print(f"错误：无法清除旧的索引文件 {out_path}：{exc}", file=sys.stderr)
+            return 2
+
     si_path = _require_existing_file(args.supplementary, "--supplementary")
     ms_path = (
         _require_existing_file(args.manuscript, "--manuscript")
@@ -721,7 +736,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         else None
     )
 
-    project_root = Path(args.project_root)
     try:
         project_root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -729,7 +743,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
 
     payload = build_si_index(si_path, ms_path)
-    out_path = project_root / "supplementary_index.json"
     try:
         out_path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
