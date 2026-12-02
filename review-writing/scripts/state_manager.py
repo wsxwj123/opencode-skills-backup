@@ -806,6 +806,47 @@ def _merge_matrix(existing, incoming):
     return [by_key[k] for k in ordered] + no_id
 
 
+def _load_citation_remapper():
+    """Import the sibling citation_remapper.py, the single owner of draft citation rewrites."""
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import citation_remapper
+
+    return citation_remapper
+
+
+def _check_drafts_before_reindex(remapper, drafts_dir, registered):
+    """Read every draft and validate its brackets with the rules of citation_remapper.py.
+
+    `registered` holds the global_id values of the index before the reindex. A body number must
+    be registered and listed in the reference block of its own draft. Returns the parsed drafts
+    as (path, text, segments, has_block). An unreadable draft or any unresolved place prints
+    file and line and exits with code 2. Nothing has been written at that point.
+    """
+    ddir = Path(drafts_dir)
+    if not ddir.exists():
+        return []
+    files = sorted((p for p in ddir.glob("**/*.md") if p.is_file()), key=remapper._natural_file_key)
+    try:
+        loaded = remapper._read_markdown_texts(files)
+    except remapper.PreflightInputError as exc:
+        print(f"[GATE] reindex blocked: {exc}. No file was written.")
+        raise SystemExit(2)
+    parsed = [(path, text, *remapper._split_body_and_refs(text)) for path, text in loaded]
+    # Bracket numbers are never negative, so {-1} makes every number unregistered for an empty index.
+    unresolved, _, _ = remapper._validate_brackets(parsed, registered or {-1}, ddir)
+    if unresolved:
+        print(
+            f"[GATE] reindex blocked: {len(unresolved)} bracket group(s) or reference entry number(s) "
+            "in drafts do not match registered citations. No file was written."
+        )
+        for item in unresolved:
+            print(f"  {remapper._format_unresolved(item)}")
+        raise SystemExit(2)
+    return parsed
+
+
 def reindex_literature_by_section(
     storyline_path="outline.md",
     index_path="data/literature_index.json",
@@ -826,12 +867,20 @@ def reindex_literature_by_section(
         index_rows = _read_json_file(index_path)
         if not isinstance(index_rows, list):
             raise SystemExit("literature_index must be a list")
+        # Kept as decoded bytes, so a failed commit restores the index byte for byte.
+        index_original = Path(index_path).read_bytes().decode("utf-8")
 
         canonical_rows, old_to_canonical, dedup_stats = _build_canonical_records(
             index_rows,
             similarity_threshold=similarity_threshold,
             conflict_threshold=conflict_threshold,
         )
+
+        # Draft validation runs before every other gate and does not depend on --sync-apply.
+        remapper = _load_citation_remapper()
+        registered_ids = {gid for gid in old_to_canonical if gid < 10**9}
+        parsed_drafts = _check_drafts_before_reindex(remapper, drafts_dir, registered_ids)
+
         matrix_rows, writable_matrix_path, matrix_source = _resolve_matrix_sources(matrix_path, storyline_path)
 
         if dedup_stats["conflicts"] and sync_apply and not allow_conflicts:
@@ -933,37 +982,43 @@ def reindex_literature_by_section(
             entry["global_id"] = canonical_to_new[cid]
             reindexed.append(entry)
 
-        draft_updates = {}
-        unresolved_ids = set()
+        # Body chunks and reference-block lines are mapped once each. Dedup maps several old ids
+        # to one new id, and the remapper functions merge such numbers inside a bracket group.
+        pending_writes = []
         remapped_citations = 0
         remapped_ref_lines = 0
-        ddir = Path(drafts_dir)
-        if ddir.exists():
-            for md in sorted(ddir.glob("**/*.md")):
-                try:
-                    text = md.read_text(encoding="utf-8")
-                except Exception:
-                    continue
-                text1, changed_c = _remap_citation_brackets(text, old_to_new, sync_apply, unresolved_ids)
-                text2, changed_r = _remap_reference_section(text1, old_to_new, sync_apply, unresolved_ids)
-                if text2 != text:
-                    draft_updates[md] = text2
-                remapped_citations += changed_c
-                remapped_ref_lines += changed_r
+        for md, text, segments, _ in parsed_drafts:
+            pieces = []
+            for kind, _, chunk in segments:
+                if kind == "body":
+                    new_chunk, changed = remapper._remap_body_chunk(chunk, old_to_new)
+                    remapped_citations += changed
+                else:
+                    new_chunk, changed = remapper._remap_reference_line(chunk, old_to_new)
+                    remapped_ref_lines += changed
+                pieces.append(new_chunk)
+            new_text = "".join(pieces)
+            if new_text != text:
+                pending_writes.append((md, new_text, text))
 
         if mapping_failures and sync_apply:
             print(f"[GATE] --sync-apply blocked: {len(mapping_failures)} matrix rows reference unknown global_id.")
             raise SystemExit(2)
-        if unresolved_ids and sync_apply:
-            unresolved_text = ", ".join(str(x) for x in sorted(unresolved_ids)[:20])
-            print(f"[GATE] --sync-apply blocked: unresolved citation IDs in drafts: {unresolved_text}")
-            raise SystemExit(2)
 
-        _atomic_write_text(index_path, json.dumps(reindexed, indent=2, ensure_ascii=False))
+        # One commit for drafts, index and matrix. The matrix goes last: once its replace succeeds
+        # the whole commit has succeeded, so its original text is never needed for a restore.
+        pending_writes.append(
+            (Path(index_path), json.dumps(reindexed, indent=2, ensure_ascii=False), index_original)
+        )
         if writable_matrix_path is not None and remapped_matrix is not None:
-            _atomic_write_text(writable_matrix_path, json.dumps(remapped_matrix, indent=2, ensure_ascii=False))
-        for md, content in draft_updates.items():
-            _atomic_write_text(md, content)
+            pending_writes.append(
+                (Path(writable_matrix_path), json.dumps(remapped_matrix, indent=2, ensure_ascii=False), "")
+            )
+        try:
+            remapper._commit_with_rollback(pending_writes)
+        except remapper.RemapRefused as exc:
+            print(f"[GATE] reindex failed: {exc}")
+            raise SystemExit(1)
 
     dedup_count = dedup_stats["duplicate_count"]
     matrix_label = matrix_source if matrix_source else "none"
