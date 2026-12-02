@@ -6,12 +6,15 @@
 免去从数据画成图再由 AI 用 OCR 反向读图的繁琐倒挂。
 
 导入规则（表里没有的内容一律不生成）：
-  - 列名规范化后与别名整名相等才识别；找不到分组列即失败。
+  - 列名规范化后与别名整名相等才识别；同一角色命中多列（含重复表头）或找不到分组列即失败。
   - 均值/SD/SEM/样本量/p 值单元格只认规定写法，解析不了即整次失败并指出行、列、原值；
     草稿里的均值、误差、p 按表中原文显示。
-  - 某组所在行有 p 值或显著性标记才生成组间比较；不根据 p 推算星号，不写 ns。
-  - 同一面板里同一分组只能出现一行。
-  - --output-md / --output-json 必须在 --root 之内；要求登记而登记失败时整体失败，不留草稿。
+  - 某组所在行有 p 值或显著性标记才生成组间比较；对照组行带 p 值或显著性标记即失败；
+    不根据 p 推算星号，不写 ns。
+  - 有面板列时每行面板名不得为空，Panel 仅在后面不是字母时才当前缀去掉；同一面板里同一分组只能出现一行；
+    组名为空而该行其他单元格有内容时失败。
+  - --output-md / --output-json 必须在 --root 之内；要求登记而登记失败时整体失败，不留草稿；
+    任何失败都不删除或改动本次运行之前已存在的文件。
 
 退出码：0 = 成功；1 = 表格内容或登记步骤失败（stderr 含"导入失败"）；2 = 参数或路径不合法。
 """
@@ -30,9 +33,11 @@ import csv
 import io
 import json
 import math
+import os
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -74,8 +79,40 @@ _NON_NEGATIVE_INT_RE = re.compile(r"[0-9]+")
 _P_INEQUALITY_RE = re.compile(r"(?:[<>]=?|[≤≥])\s*" + _NUMBER_PATTERN)
 
 
-def _load_table_rows(file_path: Path) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """读取 CSV、TSV 或 JSON 表格，返回（非空数据行, 与之一一对应的行位置说明）。
+def _normalize_col_name(name: Any) -> str:
+    """列名规范化：不分大小写，空格、连字符、点号视同下划线。"""
+    return re.sub(r"[\s\-.]", "_", str(name).strip().lower())
+
+
+_ALIAS_TO_ROLE: Dict[str, str] = {
+    _normalize_col_name(alias): role
+    for role, aliases in _ROLE_ALIASES.items()
+    for alias in aliases
+}
+
+
+def _json_object_pairs_hook(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """解析 JSON 对象时拦截同一对象内命中同一角色的重复键（如重复的 mean 键）。"""
+    role_keys: Dict[str, List[str]] = {}
+    obj: Dict[str, Any] = {}
+    for raw_k, val in pairs:
+        k = raw_k.strip() if isinstance(raw_k, str) else str(raw_k)
+        role = _ALIAS_TO_ROLE.get(_normalize_col_name(k))
+        if role is not None:
+            role_keys.setdefault(role, []).append(k)
+        obj[k] = val
+    for role, matched in role_keys.items():
+        if len(matched) > 1:
+            col_desc = "、".join(f"「{c}」" for c in matched)
+            raise TableImportError(
+                f"表头中有 {len(matched)} 列同时匹配「{role}」角色（{col_desc}），脚本无法判断该取哪一列。"
+                "请只保留其中一列，或把不需要的列改名为非保留别名后重跑"
+            )
+    return obj
+
+
+def _load_table_data(file_path: Path) -> Tuple[List[Dict[str, Any]], List[str], List[str]]:
+    """读取 CSV、TSV 或 JSON 表格，返回（非空数据行, 行位置说明, 保留重复项的表头列名列表）。
 
     行位置说明只用于报错：CSV/TSV 是文件行号（表头为第 1 行），JSON 是数组里的第几项。
     """
@@ -88,7 +125,7 @@ def _load_table_rows(file_path: Path) -> Tuple[List[Dict[str, Any]], List[str]]:
         raise ValueError(f"表格文件为空，无有效数据: {file_path}")
 
     if suffix == ".json":
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_json_object_pairs_hook)
         if isinstance(data, list):
             rows = data
         elif isinstance(data, dict):
@@ -104,21 +141,27 @@ def _load_table_rows(file_path: Path) -> Tuple[List[Dict[str, Any]], List[str]]:
 
         valid_rows: List[Dict[str, Any]] = []
         json_labels: List[str] = []
+        header_cols: List[str] = []
         for idx, item in enumerate(rows, start=1):
             if not isinstance(item, dict):
                 raise ValueError(f"JSON 表格第 {idx} 项必须为对象(dict): {file_path}")
-            if item:
+            for k in item.keys():
+                if k and k not in header_cols:
+                    header_cols.append(k)
+            if item and any(_plain_text(v) != "" for v in item.values()):
                 valid_rows.append(item)
                 json_labels.append(f"第 {idx} 项")
         if not valid_rows:
             raise ValueError(f"JSON 表格无有效数据行: {file_path}")
-        return valid_rows, json_labels
+        return valid_rows, json_labels, header_cols
 
     # CSV 或 TSV
     delimiter = "\t" if suffix == ".tsv" else ","
     reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
     if not reader.fieldnames or not any((fn or "").strip() for fn in reader.fieldnames):
         raise ValueError(f"表格缺少有效表头: {file_path}")
+    # 保留原始表头中的全部非空列名（含重复列名），供角色冲突检查使用
+    header_cols = [fn.strip() for fn in reader.fieldnames if fn and fn.strip()]
 
     rows = []
     row_labels: List[str] = []
@@ -145,12 +188,13 @@ def _load_table_rows(file_path: Path) -> Tuple[List[Dict[str, Any]], List[str]]:
             row_labels.append(row_label)
     if not rows:
         raise ValueError(f"表格仅包含表头或无有效数据行: {file_path}")
+    return rows, row_labels, header_cols
+
+
+def _load_table_rows(file_path: Path) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """兼容旧签名，返回（非空数据行, 行位置说明）。"""
+    rows, row_labels, _ = _load_table_data(file_path)
     return rows, row_labels
-
-
-def _normalize_col_name(name: Any) -> str:
-    """列名规范化：不分大小写，空格、连字符、点号视同下划线。"""
-    return re.sub(r"[\s\-.]", "_", str(name).strip().lower())
 
 
 def _plain_text(val: Any) -> str:
@@ -219,10 +263,21 @@ def _read_p_cell(
     )
 
 
-def _normalize_panel_name(val: Any) -> str:
-    """面板名：去首尾空白和开头的 Panel（不分大小写）后转大写；为空时记作 A。"""
-    name = re.sub(r"^panel[\s_\-.:]*", "", _plain_text(val), flags=re.IGNORECASE)
-    return name.strip().upper() or "A"
+def _normalize_panel_name(val: Any, row_label: str, panel_col: str) -> str:
+    """面板名：有面板列时不得为空；Panel 仅在后面不是字母时才当前缀去掉，结果转大写。"""
+    raw = _plain_text(val)
+    if not raw:
+        raise TableImportError(
+            f"{row_label}：表头包含 panel 列「{panel_col}」，但该行面板值为空。"
+            "有 panel 列时每行数据都必须填写面板名，请补全后重跑"
+        )
+    name = re.sub(r"^panel(?![A-Za-z])[\s_\-.:]*", "", raw, flags=re.IGNORECASE).strip()
+    if not name:
+        raise TableImportError(
+            f"{row_label}：panel 列「{panel_col}」的值「{raw}」去掉 Panel 前缀后为空。"
+            "请填写具体面板标识（如 Panel A、A、B）后重跑"
+        )
+    return name.upper()
 
 
 def parse_statistics_table(
@@ -238,32 +293,41 @@ def parse_statistics_table(
     n_col: Optional[str] = None,
     stat_test: Optional[str] = None,
     row_labels: Optional[List[str]] = None,
+    header_columns: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """解析通用统计表格行列表，提取 panels 结构。
 
     row_labels 与 rows 一一对应，只用于报错时指出是哪一行；
-    任何单元格解析不了、同面板同组多行、找不到分组列都抛 TableImportError。
+    header_columns 可传入保留重复项的原始表头列表，用于检测重复表头冲突。
+    任何单元格解析不了、同角色多列、同面板同组多行、找不到分组列、对照组带统计值、
+    空面板或空组名含内容行都抛 TableImportError。
     """
     if not rows:
         return []
     if row_labels is None:
         row_labels = [f"第 {i} 行数据" for i in range(1, len(rows) + 1)]
 
-    # 列顺序按表头出现顺序（各行键的首次出现顺序），同一张表每次识别结果相同
-    columns: List[str] = []
+    # 列顺序按表头出现顺序；传了 header_columns 时保留重复列名以拦截重复表头
+    columns: List[str] = list(header_columns) if header_columns is not None else []
+    seen_cols = set(columns)
     for r in rows:
         for k in r.keys():
-            if k not in columns:
+            if k not in seen_cols:
                 columns.append(k)
+                seen_cols.add(k)
 
     def find_col(role: str, explicit: Optional[str] = None) -> Optional[str]:
         if explicit and explicit in columns:
             return explicit
         aliases = {_normalize_col_name(a) for a in _ROLE_ALIASES[role]}
-        for col in columns:
-            if _normalize_col_name(col) in aliases:
-                return col
-        return None
+        matched = [col for col in columns if _normalize_col_name(col) in aliases]
+        if len(matched) > 1:
+            col_desc = "、".join(f"「{c}」" for c in matched)
+            raise TableImportError(
+                f"表头中有 {len(matched)} 列同时匹配「{role}」角色（{col_desc}），脚本无法判断该取哪一列。"
+                "请只保留其中一列，或把不需要的列改名为非保留别名后重跑"
+            )
+        return matched[0] if matched else None
 
     c_group = find_col("group", group_col)
     if not c_group:
@@ -282,10 +346,12 @@ def parse_statistics_table(
     c_err_type = find_col("error_bar")
     c_stat_test = find_col("stat_test")
 
-    # 按 panel 分组，若无 panel 列则全表视为 Panel A
+    # 按 panel 分组，若无 panel 列则全表视为 Panel A；有 panel 列时每行面板不得为空
     grouped_rows: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}
     for row_label, r in zip(row_labels, rows):
-        p_name = _normalize_panel_name(r.get(c_panel)) if c_panel else "A"
+        if not any(_plain_text(v) != "" for v in r.values()):
+            continue
+        p_name = _normalize_panel_name(r.get(c_panel), row_label, c_panel) if c_panel else "A"
         grouped_rows.setdefault(p_name, []).append((row_label, r))
 
     panels = []
@@ -312,6 +378,11 @@ def parse_statistics_table(
 
             grp = _plain_text(r.get(c_group))
             if not grp:
+                if any(_plain_text(v) != "" for k, v in r.items() if k != c_group):
+                    raise TableImportError(
+                        f"{row_label}：分组列「{c_group}」为空，但该行其他单元格有内容。"
+                        "请补全该行的分组名，或删除多余的数据行后重跑"
+                    )
                 continue
             if grp in group_values:
                 raise TableImportError(
@@ -361,9 +432,23 @@ def parse_statistics_table(
 
         effective_stat_test = (stat_test or "").strip() or detected_stat_test or "unspecified"
 
-        # 组间比较以表中第一个出现的组为对照。只有该行确有 p 值或显著性标记时才生成比较；
-        # 显著性标记只取表中原值，不根据 p 推算星号，也不写 ns。
+        # 组间比较以表中第一个出现的组为对照。对照组行本身不得带 p 值或显著性标记；
+        # 其余组只有所在行确有 p 值或显著性标记时才生成比较；不根据 p 推算星号，也不写 ns。
         baseline = groups[0] if groups else None
+        if baseline is not None:
+            base_info = group_values[baseline]
+            filled_parts = []
+            if base_info["p_written"] is not None:
+                filled_parts.append(f"p 值（{base_info['p_written']}）")
+            if base_info["sig"] is not None:
+                filled_parts.append(f"显著性标记（{base_info['sig']}）")
+            if filled_parts:
+                raise TableImportError(
+                    f"{base_info['row_label']}：面板 {p_name} 的对照组「{baseline}」（表中第一个组）"
+                    f"填写了{'和'.join(filled_parts)}。对照组的 p 值与显著性标记必须留空（或写 NA/-），"
+                    "脚本无法判断该统计结果是与哪一组比较的；请确认对照组顺序并清空对照组行的统计列后重跑"
+                )
+
         for comp_grp in groups[1:]:
             info = group_values[comp_grp]
             if info["p_written"] is None and info["sig"] is None:
@@ -539,6 +624,72 @@ def _register_figure(root_dir: Path, payload_path: Path) -> None:
         )
 
 
+def _missing_parent_dirs(path: Path, root_dir: Path) -> List[Path]:
+    """返回 path.parent 向上直到 root_dir（不含 root_dir）中尚未存在的目录，按由浅到深排列。"""
+    missing: List[Path] = []
+    cur = path.parent
+    while cur != root_dir and cur != cur.parent:
+        if cur.exists():
+            break
+        missing.append(cur)
+        cur = cur.parent
+    missing.reverse()
+    return missing
+
+
+def _write_outputs_safely(targets: List[Tuple[Path, str]], root_dir: Path) -> None:
+    """写出全部目标文件；任一失败时清理本次新建文件并恢复被本次修改的已有文件。
+
+    不使用临时文件替换目标（否则只读文件会被目录重命名静默覆盖），直接写出以保留只读保护，
+    同时靠事前快照确保任何失败都不会删除或改动本次运行之前就存在的文件。
+    """
+    deduped: Dict[Path, str] = {}
+    for path, content in targets:
+        deduped[path] = content
+    ordered = list(deduped.items())
+
+    snapshots: List[Tuple[Path, str, bool, Optional[bytes]]] = []
+    for path, content in ordered:
+        if path.exists():
+            if path.is_dir():
+                raise OSError(f"输出路径指向目录而非文件: {path}")
+            orig_bytes = path.read_bytes()
+            snapshots.append((path, content, True, orig_bytes))
+        else:
+            snapshots.append((path, content, False, None))
+
+    created_dirs: List[Path] = []
+    attempted: List[Tuple[Path, bool, Optional[bytes]]] = []
+    try:
+        for path, content, existed, orig_bytes in snapshots:
+            for d in _missing_parent_dirs(path, root_dir):
+                if d not in created_dirs:
+                    created_dirs.append(d)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            attempted.append((path, existed, orig_bytes))
+            path.write_text(content, encoding="utf-8")
+    except OSError:
+        for path, existed, orig_bytes in reversed(attempted):
+            if not existed:
+                try:
+                    if path.exists():
+                        path.unlink()
+                except OSError:
+                    pass
+            elif orig_bytes is not None:
+                try:
+                    if not path.exists() or path.read_bytes() != orig_bytes:
+                        path.write_bytes(orig_bytes)
+                except OSError:
+                    pass
+        for d in reversed(created_dirs):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        raise
+
+
 def import_table_data(
     file_path: Path,
     figure_id: str,
@@ -560,8 +711,10 @@ def import_table_data(
     if output_json is not None:
         output_json = _resolve_output_inside_root(output_json, root_dir, "--output-json")
 
-    rows, row_labels = _load_table_rows(file_path)
-    panels = parse_statistics_table(rows, stat_test=stat_test, row_labels=row_labels)
+    rows, row_labels, header_columns = _load_table_data(file_path)
+    panels = parse_statistics_table(
+        rows, stat_test=stat_test, row_labels=row_labels, header_columns=header_columns
+    )
     if not panels or all(not p.get("groups") for p in panels):
         raise ValueError("表格中未解析出有效分组或数据面板")
 
@@ -601,49 +754,53 @@ def import_table_data(
     md_content = generate_figure_markdown(figure_id, title, section, panels)
     payload_text = json.dumps(figure_entry, ensure_ascii=False, indent=2)
 
-    # state_manager add-figure 会移走传入文件，因此登记使用 .state/ 下的临时 payload 文件；
-    # 不登记且未指定 --output-json 时，这个文件保留下来作为产物 JSON。
+    # state_manager add-figure 会移走传入文件，因此登记使用独立命名的临时文件，避免覆盖运行前已有的 temp_*.json；
+    # 不登记且未指定 --output-json 时，产物 JSON 落盘到 .state/temp_<slug>.json。
     state_dir = (root_dir / ".state").resolve()
     slug = re.sub(r"[^a-z0-9_]+", "_", figure_id.lower()).strip("_") or "figure"
     temp_json_path = (state_dir / f"temp_{slug}.json").resolve()
     if temp_json_path.parent != state_dir:
         temp_json_path = (state_dir / f"temp_figure_{fig_num}.json").resolve()
 
-    # 顺序：解析与校验（上面已全部完成）→ 登记 → 登记成功后才写草稿。
-    # 登记失败时草稿尚未写盘，不会留下半成品。
+    # 顺序：解析与校验（上面已全部完成）→ 登记 → 登记成功后才写草稿与产物 JSON。
+    # 登记失败时草稿与原有产物文件均未动过，只清理本次新建的登记临时文件。
+    reported_json_path = output_json if output_json is not None else temp_json_path
     if register_state:
-        state_dir.mkdir(parents=True, exist_ok=True)
-        temp_json_path.write_text(payload_text, encoding="utf-8")
+        state_dir_existed = state_dir.exists()
+        reg_payload_path = (state_dir / f".reg_{slug}_{os.getpid()}_{uuid.uuid4().hex[:8]}.json").resolve()
         try:
-            _register_figure(root_dir, temp_json_path)
+            state_dir.mkdir(parents=True, exist_ok=True)
+            reg_payload_path.write_text(payload_text, encoding="utf-8")
+            _register_figure(root_dir, reg_payload_path)
         except Exception:
             try:
-                temp_json_path.unlink()  # 清掉本次写的临时 payload
+                if reg_payload_path.exists():
+                    reg_payload_path.unlink()
             except OSError:
                 pass
+            if not state_dir_existed:
+                try:
+                    state_dir.rmdir()
+                except OSError:
+                    pass
             raise
+        if output_json is None:
+            reported_json_path = reg_payload_path
 
-    written: List[Path] = []
+    # 先写草稿再写产物 JSON，两者任一失败都回滚到运行前状态，绝不删除或改动已有文件
+    write_targets: List[Tuple[Path, str]] = [(output_md, md_content)]
+    if output_json is not None:
+        write_targets.append((output_json, payload_text))
+    elif not register_state:
+        write_targets.append((temp_json_path, payload_text))
+
     try:
-        if output_json is not None:
-            output_json.parent.mkdir(parents=True, exist_ok=True)
-            written.append(output_json)
-            output_json.write_text(payload_text, encoding="utf-8")
-        elif not register_state:
-            state_dir.mkdir(parents=True, exist_ok=True)
-            written.append(temp_json_path)
-            temp_json_path.write_text(payload_text, encoding="utf-8")
-        output_md.parent.mkdir(parents=True, exist_ok=True)
-        written.append(output_md)
-        output_md.write_text(md_content, encoding="utf-8")
+        _write_outputs_safely(write_targets, root_dir)
     except OSError as exc:
-        for partial in written:
-            try:
-                partial.unlink()
-            except OSError:
-                pass
         registered_note = "数据已登记入库，修正后重跑会按 figure_id 更新同一条目；" if register_state else ""
-        raise TableImportError(f"写出草稿或产物 JSON 失败：{exc}。{registered_note}本次未留下草稿") from exc
+        raise TableImportError(
+            f"写出草稿或产物 JSON 失败：{exc}。{registered_note}原有文件保持不变，未留下本次新产物"
+        ) from exc
 
     registered = register_state
 
@@ -654,7 +811,7 @@ def import_table_data(
         "data_status": data_status,
         "panels_count": len(clean_panels),
         "markdown_file": str(output_md),
-        "json_payload": str(output_json if output_json is not None else temp_json_path),
+        "json_payload": str(reported_json_path),
         "registered_to_state": registered,
     }
 
