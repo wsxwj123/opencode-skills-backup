@@ -96,7 +96,7 @@ description: 用于模拟高标准学术同行评审，对医学、生物、药�
    ```bash
    python "$SKILL_DIR/scripts/si_index.py" --supplementary <SI文件> --manuscript <稿件> --project-root "$WORKROOT"
    ```
-   产出 `$WORKROOT/supplementary_index.json`（含 `has_methods_section`、`figures`、`tables`、`missing_in_si`、`si_methods_missing`），作为跨文件核查唯一权威真值。
+   产出 `$WORKROOT/supplementary_index.json`（含 `has_methods_section`、`figures`、`tables`、`missing_in_si`、`si_methods_missing`），作为跨文件核查唯一权威真值；退出码 2 时停下按 `references/review-panel-and-anchors.md` 第二节处理。
 
 2. **并发派出 3 人专业评审团（3 次独立上下文子代理，禁止主 agent 自评）**：
    - **R1（方法学与统计）**：设计/对照/效能/统计 7 项 + 数值一致性（`numeric_candidates.json`）+ 方法学交代完整性（`methods_terms.json` + 可选 `supplementary_index.json`）。

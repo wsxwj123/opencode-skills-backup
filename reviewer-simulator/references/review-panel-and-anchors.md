@@ -36,7 +36,7 @@ python "$SKILL_DIR/scripts/methods_terms.py" --manuscript <稿件> --project-roo
 python "$SKILL_DIR/scripts/si_index.py" --supplementary <SI文件> --manuscript <主文> --project-root "$WORKROOT"
 ```
 
-`si_index.py` 退出码 2 时不会生成 `supplementary_index.json`（文本不是 UTF-8、SI 或主文为空、SI 有内容但一个附图附表题注都没识别出而主文引用了补充图表）。此时把 stderr 原文转告用户并等用户处理（把文件另存为 UTF-8、补全文件、或人工核对题注写法），不得按"未提供 SI"的从宽口径继续，也不得自行认定主文引用的补充图表全部缺失。
+`si_index.py` 开始处理前先移除目录下已有的 `supplementary_index.json`，退出码 2 时不生成新索引（文本非 UTF-8、SI 或主文为空、或 SI 有内容但未识别出任何题注而主文引用了补充图表）。此时把 stderr 原文转告用户并停下，不得按未提供 SI 的从宽口径继续，不得自行认定主文引用的补充图表缺失（无论全部还是部分），不得使用目录里先前留下的索引文件。用户人工核对后若答复是题注写法问题，请用户把题注改成可识别写法后重跑；若答复补充材料里确实没有某些图表，把这些项作为缺失写入报告并注明 `经用户人工核对确认`。
 
 | 锚脚本 | 产物（位于 `$WORKROOT`） | 权威度与消费方 | 降级规则 |
 |---|---|---|---|
