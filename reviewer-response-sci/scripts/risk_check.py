@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -257,6 +258,92 @@ def _extract_stat_expressions(text: str) -> set[str]:
     return out
 
 
+_TABLE_P_HEADER_STRIP_RE = re.compile(r"[\s*:：.,;†‡§¶]+$")
+_TABLE_P_HEADER_RE = re.compile(r"^p(?:\s+value|\s*[-\u2011\u2013]\s*value)?$", re.IGNORECASE)
+_TABLE_BARE_P_STRIP_RE = re.compile(r"[\s*†‡§¶]+$")
+_TABLE_BARE_P_RE = re.compile(r"^(?P<op><=|>=|≤|≥|<|>|=)?\s*(?P<num>0\.\d+)\s*$")
+_TABLE_OP_MAP = {
+    None: "=",
+    "": "=",
+    "=": "=",
+    "<": "<",
+    ">": ">",
+    "<=": "<=",
+    "≤": "<=",
+    ">=": ">=",
+    "≥": ">=",
+}
+
+
+def _extract_table_stat_expressions(tables: list[list[list[dict[str, Any]]]]) -> set[str]:
+    """Extract trusted statistics from parsed DOCX tables via full-text and P-column tracks."""
+    out: set[str] = set()
+    for table in tables:
+        if not isinstance(table, list):
+            continue
+        for row in table:
+            if not isinstance(row, list):
+                continue
+            for cell in row:
+                if not isinstance(cell, dict):
+                    continue
+                all_text = cell.get("all_text")
+                if isinstance(all_text, str) and all_text:
+                    out.update(_extract_stat_expressions(all_text))
+
+        if len(table) < 2 or not isinstance(table[0], list):
+            continue
+        p_cols: set[int] = set()
+        for cell in table[0]:
+            if not isinstance(cell, dict):
+                continue
+            if cell.get("col_span") != 1:
+                continue
+            col_start = cell.get("col_start")
+            if not isinstance(col_start, int) or isinstance(col_start, bool):
+                continue
+            lines = cell.get("lines")
+            if not isinstance(lines, list) or not lines:
+                continue
+            joined = " ".join(x for x in lines if isinstance(x, str))
+            header_norm = re.sub(r"\s+", " ", joined).strip()
+            header_norm = _TABLE_P_HEADER_STRIP_RE.sub("", header_norm).strip()
+            if header_norm and _TABLE_P_HEADER_RE.fullmatch(header_norm):
+                p_cols.add(col_start)
+
+        if not p_cols:
+            continue
+
+        for row in table[1:]:
+            if not isinstance(row, list):
+                continue
+            for cell in row:
+                if not isinstance(cell, dict):
+                    continue
+                if cell.get("col_span") != 1:
+                    continue
+                col_start = cell.get("col_start")
+                if col_start not in p_cols:
+                    continue
+                lines = cell.get("lines")
+                if not isinstance(lines, list):
+                    continue
+                for line in lines:
+                    if not isinstance(line, str):
+                        continue
+                    cleaned = _TABLE_BARE_P_STRIP_RE.sub("", line.strip()).strip()
+                    if not cleaned:
+                        continue
+                    m = _TABLE_BARE_P_RE.fullmatch(cleaned)
+                    if not m:
+                        continue
+                    op = _TABLE_OP_MAP.get(m.group("op"))
+                    if op is None:
+                        continue
+                    out.add(_normalize_stat_expr(f"p{op}{m.group('num')}"))
+    return out
+
+
 def _stat_grounded_in_text(
     text: str,
     match: re.Match[str],
@@ -476,16 +563,20 @@ class _SourceTrustLoader:
         self.comment_units = comment_units
         self.project_errors: list[tuple[str, str, str]] = []
         self._project_error_codes: set[str] = set()
+        self.project_notices: list[str] = []
+        self._project_notice_codes: set[str] = set()
 
         self._state_loaded = False
         self._identity_ok = False
         self._ms_path: Path | None = None
         self._ms_expected_hash = ""
+        self._ms_expected_raw_hash = ""
         self._comments_path: Path | None = None
         self._comments_expected_hash = ""
         self._si_absent = True
         self._si_path: Path | None = None
         self._si_expected_hash = ""
+        self._si_expected_raw_hash = ""
 
         self._bfp_attempted = False
         self._bfp: Any = None
@@ -506,6 +597,12 @@ class _SourceTrustLoader:
             return
         self._project_error_codes.add(reason_code)
         self.project_errors.append(("project", "source_verification_error", f"{reason_code}: {detail}"))
+
+    def _record_table_skip_notice(self, reason_code: str, detail: str) -> None:
+        if reason_code in self._project_notice_codes:
+            return
+        self._project_notice_codes.add(reason_code)
+        self.project_notices.append(f"INFO: [project] table_stats_skipped: {reason_code}: {detail}")
 
     def _resolve_source_path(self, raw_path: str) -> Path:
         p = Path(raw_path)
@@ -597,6 +694,7 @@ class _SourceTrustLoader:
 
         si_rec = identity.get("si")
         si_sem = semantic.get("si_sha256")
+        si_expected_raw = ""
         if si_rec == _ABSENT_SENTINEL and si_sem == _ABSENT_SENTINEL:
             self._si_absent = True
             self._si_path = None
@@ -612,11 +710,21 @@ class _SourceTrustLoader:
             self._si_absent = False
             self._si_path = self._resolve_source_path(si_rec["path"].strip())
             self._si_expected_hash = si_sem.strip()
+            raw_si_hash = si_rec.get("raw_sha256")
+            if isinstance(raw_si_hash, str) and raw_si_hash.strip():
+                si_expected_raw = raw_si_hash.strip().lower()
         else:
             self._record_project_error("input_identity_missing_or_invalid", "input_identity.si and semantic.si_sha256 are invalid or inconsistent")
             return False
 
         self._ms_path, self._ms_expected_hash = parsed["manuscript"]
+        ms_raw_hash = identity["manuscript"].get("raw_sha256")
+        self._ms_expected_raw_hash = (
+            ms_raw_hash.strip().lower()
+            if isinstance(ms_raw_hash, str) and ms_raw_hash.strip()
+            else ""
+        )
+        self._si_expected_raw_hash = si_expected_raw
         self._comments_path, self._comments_expected_hash = parsed["comments"]
         self._identity_ok = True
         return True
@@ -637,6 +745,47 @@ class _SourceTrustLoader:
                 parts.extend(c for c in caps if isinstance(c, str) and c.strip())
             cache[uid] = _extract_stat_expressions("\n".join(parts))
         return cache
+
+    def _merge_table_stats_if_raw_verified(
+        self,
+        *,
+        bfp: Any,
+        raw: bytes,
+        prefix: str,
+        units: list[dict[str, Any]],
+        unit_cache: dict[str, set[str]],
+        expected_raw_hash: str,
+        missing_code: str,
+        mismatch_code: str,
+        unparsable_code: str,
+        label: str,
+        source_path: Path,
+    ) -> None:
+        if not expected_raw_hash:
+            self._record_table_skip_notice(
+                missing_code,
+                f"{label} raw_sha256 missing or empty in project_state.json ({source_path})",
+            )
+            return
+        actual_raw = "sha256:" + hashlib.sha256(raw).hexdigest()
+        if actual_raw != expected_raw_hash:
+            self._record_table_skip_notice(
+                mismatch_code,
+                f"{label} raw_sha256 mismatch ({source_path}); table statistics skipped",
+            )
+            return
+        try:
+            tables_by_unit = bfp.extract_docx_tables_by_unit_in_memory(raw, prefix, units=units)
+        except Exception as exc:
+            self._record_project_error(
+                unparsable_code,
+                f"failed to extract tables from {label} docx ({source_path}): {exc}",
+            )
+            return
+        for uid, tables in tables_by_unit.items():
+            table_stats = _extract_table_stat_expressions(tables)
+            if table_stats:
+                unit_cache.setdefault(uid, set()).update(table_stats)
 
     def _ensure_manuscript(self) -> dict[str, set[str]]:
         if self._ms_loaded:
@@ -665,6 +814,19 @@ class _SourceTrustLoader:
             self._record_project_error("manuscript_source_unparsable", f"failed to atomize manuscript docx ({self._ms_path}): {exc}")
             return self._ms_cache
         self._ms_cache = self._extract_unit_cache(ms_units)
+        self._merge_table_stats_if_raw_verified(
+            bfp=bfp,
+            raw=raw,
+            prefix="m",
+            units=ms_units,
+            unit_cache=self._ms_cache,
+            expected_raw_hash=self._ms_expected_raw_hash,
+            missing_code="manuscript_raw_sha256_missing",
+            mismatch_code="manuscript_raw_sha256_mismatch",
+            unparsable_code="manuscript_source_unparsable",
+            label="manuscript",
+            source_path=self._ms_path,
+        )
         return self._ms_cache
 
     def _ensure_si(self) -> dict[str, set[str]]:
@@ -697,6 +859,19 @@ class _SourceTrustLoader:
             self._record_project_error("si_source_unparsable", f"failed to atomize si docx ({self._si_path}): {exc}")
             return self._si_cache
         self._si_cache = self._extract_unit_cache(si_units)
+        self._merge_table_stats_if_raw_verified(
+            bfp=bfp,
+            raw=raw,
+            prefix="s",
+            units=si_units,
+            unit_cache=self._si_cache,
+            expected_raw_hash=self._si_expected_raw_hash,
+            missing_code="si_raw_sha256_missing",
+            mismatch_code="si_raw_sha256_mismatch",
+            unparsable_code="si_source_unparsable",
+            label="si",
+            source_path=self._si_path,
+        )
         return self._si_cache
 
     def _ensure_comments(self) -> bool:
@@ -961,6 +1136,147 @@ def scan_text(
     return hits
 
 
+_HARD_CATEGORIES = (
+    FABRICATION_CATEGORIES
+    | {"overpromise"}
+    | HARD_STYLE_CATEGORIES
+    | {"source_verification_error"}
+)
+
+
+def _format_risk_lines(
+    all_hits: list[tuple[str, str, str]],
+    notices: list[str] | None = None,
+) -> tuple[int, list[str]]:
+    hard_hits = [(s, c, p) for s, c, p in all_hits if c in _HARD_CATEGORIES]
+    soft_hits = [(s, c, p) for s, c, p in all_hits if c not in _HARD_CATEGORIES]
+    extra_notices = list(notices or [])
+
+    if hard_hits:
+        lines = ["RISK_CHECK: FAIL (hard risk detected)"]
+        for source, category, pattern in hard_hits:
+            if category == "source_verification_error":
+                lines.append(f"- [{source}] {category}: {pattern}")
+            else:
+                lines.append(f"- [{source}] {category}: matched /{pattern}/")
+        if soft_hits:
+            lines.append("Additional warnings:")
+            for source, category, pattern in soft_hits:
+                lines.append(f"- [{source}] {category}: matched /{pattern}/")
+        lines.extend(extra_notices)
+        return 1, lines
+
+    if soft_hits:
+        lines = ["RISK_CHECK: WARN (non-blocking)"]
+        for source, category, pattern in soft_hits:
+            lines.append(f"- [{source}] {category}: matched /{pattern}/")
+        lines.extend(extra_notices)
+        return 0, lines
+
+    lines = ["RISK_CHECK: PASS"]
+    lines.extend(extra_notices)
+    return 0, lines
+
+
+def evaluate_project_risk(project_root: Path) -> tuple[int, list[str]]:
+    """Run project-mode risk evaluation and return exit code with formatted lines."""
+    root = Path(project_root)
+    ledger, ledger_err = load_user_confirmations(root)
+    if ledger_err is not None:
+        return 1, [
+            "RISK_CHECK: FAIL (hard risk detected)",
+            f"- [project] ledger_or_source_error: {ledger_err}",
+        ]
+
+    units_dir = root / "units"
+    if not units_dir.exists():
+        return 0, [f"RISK_CHECK: SKIP (no units dir: {units_dir})"]
+
+    loaded_entries: list[tuple[Path, dict[str, Any], bool]] = []
+    comment_units: list[dict[str, Any]] = []
+    for p, unit in iter_units(units_dir):
+        is_email = unit.get("section") == "email" or "email" in str(unit.get("unit_id", "")).lower()
+        loaded_entries.append((p, unit, is_email))
+        if not is_email:
+            comment_units.append(unit)
+
+    source_loader = _SourceTrustLoader(root, comment_units)
+    all_hits: list[tuple[str, str, str]] = []
+
+    for p, unit, is_email in loaded_entries:
+        uid = str(unit.get("unit_id") or p.name)
+        content = unit.get("content") if isinstance(unit.get("content"), dict) else {}
+        links = unit.get("links") if isinstance(unit.get("links"), dict) else {}
+
+        response_en = str(content.get("response_en", "") or "")
+        revised_en = str(content.get("revised_excerpt_en", "") or "")
+        reviewer_comment_en = str(content.get("reviewer_comment_en", "") or "")
+        reviewer_comment_zh = str(content.get("reviewer_comment_zh", "") or "")
+        response_zh = str(content.get("response_zh", "") or "")
+        revised_zh = str(content.get("revised_excerpt_zh", "") or "")
+
+        user_stat_set = _build_user_stat_set(get_valid_user_confirmed_stats(unit, ledger=ledger))
+        trusted_stats: set[str] = set(user_stat_set)
+
+        if _has_uncovered_statistics(response_en, user_stat_set):
+            verified_stats, unit_source_errors = source_loader.collect_trusted_stats_for_unit(
+                unit,
+                uid,
+                is_email=is_email,
+                links=links,
+            )
+            trusted_stats.update(verified_stats)
+            all_hits.extend(unit_source_errors)
+
+        for cat, pat in scan_text(
+            response_en,
+            skip_ai_style=is_email,
+            cross_check_text="",
+            trusted_stats=trusted_stats,
+            reviewer_comment_text=reviewer_comment_en,
+            allow_reviewer_quote_exempt=not is_email,
+        ):
+            all_hits.append((uid, cat, pat))
+
+        for cat, pat in scan_text(
+            revised_en,
+            skip_ai_style=is_email,
+            allow_reviewer_quote_exempt=False,
+        ):
+            if cat not in FABRICATION_CATEGORIES:
+                all_hits.append((uid, cat, pat))
+
+        zh_comment_pool = "\n".join(x for x in (reviewer_comment_zh, reviewer_comment_en) if x)
+        for zh_text, allow_quote in ((response_zh, not is_email), (revised_zh, False)):
+            zh_stripped = zh_text.strip()
+            if (
+                not zh_stripped
+                or zh_stripped in {"无", "N/A", "None", "无修改", "无需修改"}
+                or re.fullmatch(r"【待AI[^】\r\n]*】", zh_stripped)
+            ):
+                continue
+            for cat, pat in scan_text(
+                zh_text,
+                skip_ai_style=is_email,
+                reviewer_comment_text=zh_comment_pool if allow_quote else "",
+                allow_reviewer_quote_exempt=allow_quote,
+            ):
+                if cat not in FABRICATION_CATEGORIES:
+                    all_hits.append((uid, cat, pat))
+
+    if source_loader.project_errors:
+        all_hits = source_loader.project_errors + all_hits
+
+    for cat, msg in _check_structural_repetition(comment_units):
+        all_hits.append(("cross-unit", cat, msg))
+    for uid, cat, msg in _check_en_sentence_length(comment_units):
+        all_hits.append((uid, cat, msg))
+    for uid, cat, msg in _check_zh_sentence_length(comment_units):
+        all_hits.append((uid, cat, msg))
+
+    return _format_risk_lines(all_hits, source_loader.project_notices)
+
+
 def main() -> int:
     configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Risk phrase checker")
@@ -968,114 +1284,14 @@ def main() -> int:
     parser.add_argument("--project-root", default="", help="Scan all units/*.json in a project")
     args = parser.parse_args()
 
-    _HARD = FABRICATION_CATEGORIES | {"overpromise"} | HARD_STYLE_CATEGORIES | {"source_verification_error"}
-    all_hits: list[tuple[str, str, str]] = []  # (source, category, pattern_or_detail)
-    fatal_errors: list[str] = []
-
     if args.project_root:
-        root = Path(args.project_root)
-        ledger, ledger_err = load_user_confirmations(root)
-        if ledger_err is not None:
-            fatal_errors.append(ledger_err)
+        rc, lines = evaluate_project_risk(Path(args.project_root))
+        for line in lines:
+            print(line)
+        return rc
 
-        if fatal_errors:
-            print("RISK_CHECK: FAIL (hard risk detected)")
-            for err in fatal_errors:
-                print(f"- [project] ledger_or_source_error: {err}")
-            return 1
-
-        units_dir = root / "units"
-        if not units_dir.exists():
-            print(f"RISK_CHECK: SKIP (no units dir: {units_dir})")
-            return 0
-
-        loaded_entries: list[tuple[Path, dict[str, Any], bool]] = []
-        comment_units: list[dict[str, Any]] = []
-        for p, unit in iter_units(units_dir):
-            is_email = unit.get("section") == "email" or "email" in str(unit.get("unit_id", "")).lower()
-            loaded_entries.append((p, unit, is_email))
-            if not is_email:
-                comment_units.append(unit)
-
-        source_loader = _SourceTrustLoader(root, comment_units)
-
-        for p, unit, is_email in loaded_entries:
-            uid = str(unit.get("unit_id") or p.name)
-            content = unit.get("content") if isinstance(unit.get("content"), dict) else {}
-            links = unit.get("links") if isinstance(unit.get("links"), dict) else {}
-
-            response_en = str(content.get("response_en", "") or "")
-            revised_en = str(content.get("revised_excerpt_en", "") or "")
-            reviewer_comment_en = str(content.get("reviewer_comment_en", "") or "")
-            reviewer_comment_zh = str(content.get("reviewer_comment_zh", "") or "")
-            response_zh = str(content.get("response_zh", "") or "")
-            revised_zh = str(content.get("revised_excerpt_zh", "") or "")
-
-            # Trusted statistics pool: ledger user_stat plus source-verified DOCX units and comment.
-            user_stat_set = _build_user_stat_set(get_valid_user_confirmed_stats(unit, ledger=ledger))
-            trusted_stats: set[str] = set(user_stat_set)
-
-            if _has_uncovered_statistics(response_en, user_stat_set):
-                verified_stats, unit_source_errors = source_loader.collect_trusted_stats_for_unit(
-                    unit,
-                    uid,
-                    is_email=is_email,
-                    links=links,
-                )
-                trusted_stats.update(verified_stats)
-                all_hits.extend(unit_source_errors)
-
-            # response_en: full scan including fabrication + hard style; verbatim reviewer quote allowed.
-            for cat, pat in scan_text(
-                response_en,
-                skip_ai_style=is_email,
-                cross_check_text="",
-                trusted_stats=trusted_stats,
-                reviewer_comment_text=reviewer_comment_en,
-                allow_reviewer_quote_exempt=not is_email,
-            ):
-                all_hits.append((uid, cat, pat))
-
-            # revised_excerpt_en: AI style + overpromise + hard style; no reviewer quote exemption.
-            for cat, pat in scan_text(
-                revised_en,
-                skip_ai_style=is_email,
-                allow_reviewer_quote_exempt=False,
-            ):
-                if cat not in FABRICATION_CATEGORIES:
-                    all_hits.append((uid, cat, pat))
-
-            # Chinese response and revised excerpt skip pure system skeleton placeholders.
-            zh_comment_pool = "\n".join(x for x in (reviewer_comment_zh, reviewer_comment_en) if x)
-            for zh_text, allow_quote in ((response_zh, not is_email), (revised_zh, False)):
-                zh_stripped = zh_text.strip()
-                if (
-                    not zh_stripped
-                    or zh_stripped in {"无", "N/A", "None", "无修改", "无需修改"}
-                    or re.fullmatch(r"【待AI[^】\r\n]*】", zh_stripped)
-                ):
-                    continue
-                for cat, pat in scan_text(
-                    zh_text,
-                    skip_ai_style=is_email,
-                    reviewer_comment_text=zh_comment_pool if allow_quote else "",
-                    allow_reviewer_quote_exempt=allow_quote,
-                ):
-                    if cat not in FABRICATION_CATEGORIES:
-                        all_hits.append((uid, cat, pat))
-
-        if source_loader.project_errors:
-            all_hits = source_loader.project_errors + all_hits
-
-        # Structural repetition check across comment units only
-        for cat, msg in _check_structural_repetition(comment_units):
-            all_hits.append(("cross-unit", cat, msg))
-        # Sentence-length checks (WARN-level, both EN and ZH)
-        for uid, cat, msg in _check_en_sentence_length(comment_units):
-            all_hits.append((uid, cat, msg))
-        for uid, cat, msg in _check_zh_sentence_length(comment_units):
-            all_hits.append((uid, cat, msg))
-    elif args.file:
+    all_hits: list[tuple[str, str, str]] = []
+    if args.file:
         target_file = Path(args.file)
         if not target_file.exists() or not target_file.is_file():
             sys.stderr.write(f"ERROR: input file not found or not a regular file: {target_file}\n")
@@ -1092,31 +1308,10 @@ def main() -> int:
         for cat, pat in scan_text(text, allow_reviewer_quote_exempt=False):
             all_hits.append(("stdin", cat, pat))
 
-    # Separate hard risks (pipeline-blocking) from soft risks (warn-only)
-    hard_hits = [(s, c, p) for s, c, p in all_hits if c in _HARD]
-    soft_hits = [(s, c, p) for s, c, p in all_hits if c not in _HARD]
-
-    if hard_hits:
-        print("RISK_CHECK: FAIL (hard risk detected)")
-        for source, category, pattern in hard_hits:
-            if category == "source_verification_error":
-                print(f"- [{source}] {category}: {pattern}")
-            else:
-                print(f"- [{source}] {category}: matched /{pattern}/")
-        if soft_hits:
-            print("Additional warnings:")
-            for source, category, pattern in soft_hits:
-                print(f"- [{source}] {category}: matched /{pattern}/")
-        return 1
-
-    if soft_hits:
-        print("RISK_CHECK: WARN (non-blocking)")
-        for source, category, pattern in soft_hits:
-            print(f"- [{source}] {category}: matched /{pattern}/")
-        return 0
-
-    print("RISK_CHECK: PASS")
-    return 0
+    rc, lines = _format_risk_lines(all_hits)
+    for line in lines:
+        print(line)
+    return rc
 
 
 if __name__ == "__main__":
