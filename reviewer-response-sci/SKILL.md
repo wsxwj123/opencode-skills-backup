@@ -1,6 +1,6 @@
 ---
 name: reviewer-response-sci
-version: 2.31.0
+version: 2.31.1
 description: 用于 SCI 审稿意见的逐条回复，适用于期刊大修或小修阶段。技能将审稿信拆解为原子化意见清单，逐条撰写回复，产出 HTML 格式回复包、可选正式 Word 回复信及主稿修改计划（manuscript_edit_plan.md），但不直接修改主稿正文。证据不足处统一标记待补，不予杜撰。触发词：审稿意见回复、回复审稿人、回复reviewer、response letter、回复信、rebuttal、逐条回复、Response to Reviewer、revise and resubmit、R&R、reviewer comments。路由说明：本技能仅产出回复包而不修改主稿，若需同时修改主稿并输出修订稿 docx，应使用 revise-sci；本技能针对已收到的审稿意见撰写回复，模拟生成审稿意见应使用 reviewer-simulator。
 ---
 
@@ -44,7 +44,7 @@ python "<技能>/scripts/session_journal.py" log --root <project_root> --note "<
 3. **文献检索（串行、间隔 ≥1s）**：生命医学首选 PubMed CLI（`~/edirect/esearch`/`efetch`，带 `< /dev/null`；Windows 走 WSL 或改走 MCP），CS/AI/工程首选 paper-search MCP；主路无结果互为回退。**严禁** `tavily` / `websearch` / `openalex`（pyalex）及并行检索。
 4. **纯反驳合法态（`scripts/rebuttal_rules.py` 单一真源）**：仅当 `content.strategy` 精确命中封闭反驳集合（`Push back` / `Acknowledge` / `Respectfully disagree with evidence` / `Respectfully disagree` / `Rebuttal` / `No change`，大小写/空白规范化，**排除复合策略**）且 `revised_excerpt_en`/`zh` **双侧对称**为无修改词（`无`/`none`/`n/a`/`no change`/`not applicable`/`无需修改`/`无修改`）时，`final_content_gate.py` 豁免空 `modification_actions: []`，`strict_gate.py` 豁免空/null `manuscript_unit_id` 与 `manuscript_sentence_index`。单侧无修改或非反驳/复合策略填无修改词一律 FAIL。
 5. **AI 风格与去 AI 标点控制（唯一真源）**：
-   - **🔴 硬门禁（`risk_check.py` 命中即 FAIL，退出码 1）**。禁止虚构实验与未核验统计量（核对仅采信当前单元原文、已关联原稿与附件单元及账本 `user_stat`），禁止过度承诺（`overpromise`）。同时禁止中英文破折号（连字符与数值连接号除外）、强调引号（仅豁免紧邻前缀术语定义及回复正文中经审稿原文核实的原话短引，修订摘录不豁免）和解释性冒号（豁免比例、时间、URL、图号、表号与列表引导）。
+   - **🔴 硬门禁（`risk_check.py` 命中即 FAIL，退出码 1）**。禁止虚构实验与未核验统计量（核对仅采信经语义哈希核验的原稿与附件源文件关联切片、审稿信源文件对应评论及账本 `user_stat`），禁止过度承诺（`overpromise`）。同时禁止中英文破折号（连字符与数值连接号除外）、强调引号（仅豁免紧邻前缀术语定义及回复正文中经审稿原文核实的原话短引，修订摘录不豁免）和解释性冒号（豁免比例、时间、URL、图号、表号与列表引导）。
    - **⚠️ 软告警（`risk_check.py` 仅 WARN，退出码 0）**。包括五类 AI 套话（对冲、浮夸致谢、填充词、中英文禁词与连续 3 条同模板开头）、英文长句超 30 词、逗号挂 `-ing` 分词与中文长句超 50 字。外交缓冲允许 Push back 或 Partial 每条至多一句无副词致谢（见 `references/decision-rules.md` B/C 段），并避免比喻与连续排比。
 6. **门禁修复纪律**：禁建临时 `fix_*.py` 补丁脚本；失败直接改对应 `units/*.json` 重跑，上限 **3 轮**，超限停下向用户列出未解 unit ID。
 7. **特殊边界**：无意见审稿人仅出致谢邮件；审稿人意见矛盾时在双方 `notes_core_zh` 与 `manuscript_edit_plan.md` 标 `[CONFLICTING ADVICE]` 并据实说明取舍；非英文意见先译英文存 `reviewer_comment_en` 再从原语言直译中文并注 `source_language`；无标准章节标题时按段落拆为 `paragraph_block`；≥5 条意见命中同段时按 `Editor > R1 > R2 > R3` 合并并标 `[INTRA-PARAGRAPH CONFLICT]`。

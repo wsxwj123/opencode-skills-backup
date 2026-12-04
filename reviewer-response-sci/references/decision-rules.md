@@ -65,6 +65,7 @@
 
 ## E. 风险红线
 - 禁止虚构：新增实验、未报告统计结果、不存在的图表与引用。
+- 统计量核对直接溯源至经语义哈希核验的原稿、附件与审稿信源文件或账本 `user_stat`。模型可写的单元摘录与派生切片不予采信。
 - 禁止攻击性表达：avoid "the reviewer is wrong" 等对抗句式（见 C① 用"先认后限定"替代）。
 - 禁止空泛承诺：avoid "we will definitely prove" without evidence.
 

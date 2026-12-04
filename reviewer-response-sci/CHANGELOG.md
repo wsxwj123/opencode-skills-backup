@@ -1,5 +1,14 @@
 # Changelog - Reviewer Response SCI Skill
 
+## [2.31.1] - 2026-12-04
+
+补修 2.31.0 统计量风险核对的信任边界缺陷。
+
+1. 抽取零写盘内存切分函数。在 `build_full_package.py` 抽取 `atomize_docx_units_in_memory`，`atomize_docx_units` 改为复用该函数后写盘。
+2. 统计量核对改为溯源至源文件。在 `risk_check.py` 取消 `original_excerpt_en`、`reviewer_comment_en` 与磁盘切片的统计量采信资格。未覆盖统计量单元按 `project_state.json` 校验原稿、被引用附件与审稿信源文件的语义哈希，并在内存中重切原稿与附件切片及执行审稿信单条评论去重映射。
+3. 保持兼容与错误契约稳定。无统计量单元与账本 `user_stat` 全覆盖单元直接短路，邮件单元不参与审稿信评论映射，三源文件独立核验并输出 17 个 `source_verification_error` 稳定原因码。
+4. 同步文档口径。更新 `SKILL.md` 与 `references/decision-rules.md` 中统计量溯源至源文件与语义哈希核验的说明。
+
 ## [2.31.0] - 2026-12-04
 
 修复 2.30.0 复查发现的六类门禁与契约缺陷。
