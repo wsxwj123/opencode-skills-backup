@@ -1,5 +1,9 @@
 # Changelog - Reviewer Response SCI Skill
 
+## [2.31.3] - 2026-12-04
+
+- `render_docx.py` 带 `--internal-draft` 时均写草稿横幅。
+
 ## [2.31.2] - 2026-12-04
 
 1. `render_docx.py` 正式导出写盘前接入 `evaluate_project_risk`，硬风险返回 1 且零落盘。

@@ -39,6 +39,9 @@ _LEGACY_FALLBACK_EMAIL = (
 INTERNAL_DRAFT_BANNER = (
     "[INTERNAL DRAFT ONLY, DO NOT SUBMIT: CONTAINS PLACEHOLDERS OR DEFERRED ITEMS]"
 )
+INTERNAL_DRAFT_UNCHECKED_BANNER = (
+    "[INTERNAL DRAFT ONLY, DO NOT SUBMIT: RISK CHECK BYPASSED]"
+)
 
 
 class RenderInputError(Exception):
@@ -545,10 +548,15 @@ def build_response_docx(
     run_title.bold = True
     run_title.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
 
-    if allow_placeholder or allow_deferred:
+    if allow_placeholder or allow_deferred or internal_draft:
+        banner_text = (
+            INTERNAL_DRAFT_BANNER
+            if (allow_placeholder or allow_deferred)
+            else INTERNAL_DRAFT_UNCHECKED_BANNER
+        )
         _add_callout_box(
             doc,
-            INTERNAL_DRAFT_BANNER,
+            banner_text,
             box_title="INTERNAL DRAFT NOTICE",
             bg_hex="FEF2F2",
             border_hex="DC2626",

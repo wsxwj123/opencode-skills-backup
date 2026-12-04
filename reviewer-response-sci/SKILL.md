@@ -1,6 +1,6 @@
 ---
 name: reviewer-response-sci
-version: 2.31.2
+version: 2.31.3
 description: 用于 SCI 审稿意见的逐条回复，适用于期刊大修或小修阶段。技能将审稿信拆解为原子化意见清单，逐条撰写回复，产出 HTML 格式回复包、可选正式 Word 回复信及主稿修改计划（manuscript_edit_plan.md），但不直接修改主稿正文。证据不足处统一标记待补，不予杜撰。触发词：审稿意见回复、回复审稿人、回复reviewer、response letter、回复信、rebuttal、逐条回复、Response to Reviewer、revise and resubmit、R&R、reviewer comments。路由说明：本技能仅产出回复包而不修改主稿，若需同时修改主稿并输出修订稿 docx，应使用 revise-sci；本技能针对已收到的审稿意见撰写回复，模拟生成审稿意见应使用 reviewer-simulator。
 ---
 
