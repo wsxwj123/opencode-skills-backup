@@ -586,10 +586,15 @@ def main() -> int:
                 if cat not in FABRICATION_CATEGORIES:
                     all_hits.append((uid, cat, pat))
 
-            # Chinese response & revised excerpt: scan hard style + overpromise + soft clichés (skip fabrication).
+            # Chinese response and revised excerpt skip pure system skeleton placeholders.
             zh_comment_pool = "\n".join(x for x in (reviewer_comment_zh, reviewer_comment_en) if x)
             for zh_text, allow_quote in ((response_zh, not is_email), (revised_zh, False)):
-                if not zh_text.strip() or zh_text.strip() in {"无", "N/A", "None", "无修改", "无需修改"}:
+                zh_stripped = zh_text.strip()
+                if (
+                    not zh_stripped
+                    or zh_stripped in {"无", "N/A", "None", "无修改", "无需修改"}
+                    or re.fullmatch(r"【待AI[^】\r\n]*】", zh_stripped)
+                ):
                     continue
                 for cat, pat in scan_text(
                     zh_text,
