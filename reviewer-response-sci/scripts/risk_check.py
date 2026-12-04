@@ -4,15 +4,21 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from rebuttal_rules import configure_utf8_stdio  # noqa: E402
+from rebuttal_rules import (  # noqa: E402
+    configure_utf8_stdio,
+    get_valid_user_confirmed_stats,
+    load_user_confirmations,
+)
 from unit_glob import iter_units  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -93,25 +99,21 @@ RISK_PATTERNS = {
         r",\s+(?:thus|thereby|hence|therefore\s+)?(?:\w+\s+){0,3}\b\w+ing\b(?:\s+(?:that|the|our|its|this|a|an)\b)",
         r",\s+(?:reflecting|ensuring|highlighting|demonstrating|confirming|indicating|suggesting|showing|providing|allowing|enabling|supporting|strengthening|underscoring|emphasizing)\b",
     ],
-    # Decorative em-dash ban: —/—— used as pause/parenthetical/emphasis.
-    # Excludes: hyphens in compound terms, numeric ranges (e.g. 1–10), citation ranges.
-    # Pattern: text—text where surrounded by word chars (not purely numeric ranges).
+    # Decorative em-dash ban: U+2014/U+2015 used as pause/parenthetical/emphasis.
+    # Excludes hyphens (-) and en-dash numeric ranges (e.g. 1-10, 1–10).
     "ai_em_dash": [
-        r"(?<=[a-zA-Z一-鿿,;])\s*[—―][—―]?\s*(?=[a-zA-Z一-鿿])",
+        r"(?<=[a-zA-Z\u4e00-\u9fff,;，；）)])\s*[\u2014\u2015]{1,2}\s*(?=[a-zA-Z\u4e00-\u9fff（(])",
     ],
     # Scare-quote ban: ordinary phrases wrapped in quotation marks to imply novelty/irony.
-    # Excludes: first-use term definitions, reviewer verbatim quotes, idiomatic expressions.
-    # Covers ASCII double-quotes (") and curly/smart quotes ("").
-    # Heuristic: quoted phrase <=30 chars, not preceded by "termed/called/so-called/defined as".
+    # Excludes first-use term definitions with adjacent prefix and verified reviewer verbatim quotes.
     "ai_scare_quote": [
         r'(?<!termed\s)(?<!called\s)(?<!so-called\s)(?<!defined as\s)"(?![\d])[A-Za-z][^"]{1,30}"(?!\s+(?:et al\.|[A-Z]))',
-        r'(?<!termed\s)(?<!called\s)(?<!so-called\s)(?<!defined as\s)"(?![\d])[A-Za-z一-鿿][^"]{1,30}"',
+        r'(?<!termed\s)(?<!called\s)(?<!so-called\s)(?<!defined as\s)(?<!称为)(?<!所谓)(?<!定义为)\u201c(?![\d])[A-Za-z\u4e00-\u9fff][^\u201c\u201d]{0,30}\u201d',
     ],
-    # Explanatory-colon ban: "concept: explanation" as decorative sentence structure.
-    # Legitimate colons: ratios (2:1), times (10:30), list lead-ins ending sentence, section headings, figure labels.
-    # Heuristic: colon within a sentence (not at end), preceded by a noun/phrase (not a digit), followed by lowercase/Chinese.
+    # Explanatory-colon ban: decorative inline explanation colon (EN ASCII ':' and ZH fullwidth '：').
+    # Legitimate ratios, times, URLs, figure/table labels, and list lead-ins are exempted via _is_exempt_colon.
     "ai_explanatory_colon": [
-        r'(?<!\d):\s+(?=[a-z一-鿿])(?!(?:\d|\w+://|//))(?!(?:e\.g\.|i\.e\.|etc\.|vs\.))',
+        r'(?<!\d)(?::\s+(?=[a-z\u4e00-\u9fff])|：\s*(?=[^\s\r\n]))(?!(?:\d|\w+://|//))(?!(?:e\.g\.|i\.e\.|etc\.|vs\.))',
     ],
     # AI cliché phrase blacklist (EN + ZH). Aligned with general-sci-writing
     # style_checker.py FORBIDDEN_EXACT. Only phrases NOT already covered by
@@ -229,19 +231,52 @@ def _check_structural_repetition(units: list[dict]) -> list[tuple[str, str]]:
     return hits
 
 
-def _stat_grounded_in_text(text: str, match: re.Match[str], cross_check_text: str) -> bool:
-    """Return True iff the matched statistical expression appears in cross_check_text."""
-    if not cross_check_text:
-        return False
+def _normalize_stat_expr(expr: str) -> str:
+    """Normalize a statistical expression for spacing-insensitive equality checks."""
+    s = " ".join(expr.strip().lower().split())
+    s = re.sub(r"\s*([<=>])\s*", r"\1", s)
+    return s
+
+
+def _extract_stat_expressions(text: str) -> set[str]:
+    """Pre-extract normalized statistical expressions from a trusted text block."""
+    if not text:
+        return set()
+    out: set[str] = set()
+    for pat in RISK_PATTERNS["fabricated_statistics"]:
+        for m in re.finditer(pat, text, flags=re.IGNORECASE):
+            end = m.end()
+            while end < len(text) and text[end].isdigit():
+                end += 1
+            val = text[m.start() : end]
+            norm = _normalize_stat_expr(val)
+            if norm:
+                out.add(norm)
+    return out
+
+
+def _stat_grounded_in_text(
+    text: str,
+    match: re.Match[str],
+    cross_check_text: str = "",
+    trusted_stats: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """Return True iff the matched statistical expression is backed by trusted sources."""
     end = match.end()
-    # Extend across trailing digits so e.g. "p = 0.0001" is not truncated to "p = 0.00".
     while end < len(text) and text[end].isdigit():
         end += 1
     full_val = text[match.start() : end]
+    norm_val = _normalize_stat_expr(full_val)
+
+    if trusted_stats and norm_val in trusted_stats:
+        return True
+
+    if not cross_check_text:
+        return False
+
     trailing_guard = r"(?!\d)" if full_val and full_val[-1].isdigit() else ""
     if re.search(re.escape(full_val) + trailing_guard, cross_check_text, flags=re.IGNORECASE):
         return True
-    # Also tolerate minor spacing differences around <, =, > (e.g. "p<0.01" vs "p < 0.01").
     tokens = re.findall(r"[<=>]|[^\s<=>]+", full_val)
     if not tokens:
         return False
@@ -255,101 +290,203 @@ def _stat_grounded_in_text(text: str, match: re.Match[str], cross_check_text: st
     return bool(re.search(flex_pat, cross_check_text, flags=re.IGNORECASE))
 
 
-_REVIEWER_QUOTE_CONTEXT_RE = re.compile(
-    r"\b(?:reviewers?(?:'s)?|referees?(?:'s)?|editors?(?:'s)?|comments?|"
-    r"asked|noted|suggested|raised|pointed\s+out|stated|wrote|"
-    r"mentioned|observed|remarked|questioned|queried)\b",
+_EN_REVIEWER_SUBJECT_RE = re.compile(
+    r"\b(?:reviewers?(?:'s)?|referees?(?:'s)?|editors?(?:'s)?)\b",
     re.IGNORECASE,
 )
-_POST_QUOTE_ATTRIBUTION_RE = re.compile(
-    r"^\s*,?\s*(?:as\s+)?(?:the\s+)?(?:reviewer|referee|editor)\b",
-    re.IGNORECASE,
-)
+_ZH_REVIEWER_SUBJECT_RE = re.compile(r"(?:审稿人|评审人|评审专家|编辑)")
 _EN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9'-]*")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _ABBREV_DOT_RE = re.compile(
     r"\b(Fig|fig|No|no|vs|Vol|vol|et al|e\.g|i\.e|cf|Dr|Prof|Mr|Mrs|Ms|Jr|Sr|etc)\."
 )
 
+_FIG_TABLE_PREFIX_RE = re.compile(
+    r"(?:(?:supplementary\s+)?(?:fig\.?|figure|table|panel|appendix|scheme|box)\s*s?\d+[a-z]?"
+    r"|(?:附?[图表]|图版|表附)\s*[sS]?\d+[A-Za-z]?)\s*$",
+    re.IGNORECASE,
+)
+_URL_PREFIX_RE = re.compile(r"\b(?:https?|ftp|mailto|doi)$", re.IGNORECASE)
+_LIST_INTRO_PREFIX_RE = re.compile(
+    r"(?:如下|以下[^\n。！？；:：]{0,12}|包括以下[^\n。！？；:：]{0,12}|as\s+follows|the\s+following)\s*$",
+    re.IGNORECASE,
+)
+_LIST_ITEM_FOLLOW_RE = re.compile(r"^\s*(?:\r?\n|\s*(?:\(?\d+[.)]|[-*•]))")
 
-def _is_reviewer_quote_context(text: str, match: re.Match[str]) -> bool:
-    """Return True iff match is a 2-8 English word quote inside an explicit
-    reviewer/referee/editor attribution context in the same sentence.
-    """
-    inner = match.group(0).strip('"\u201c\u201d').strip()
-    if not inner or _CJK_RE.search(inner):
-        return False
-    words = _EN_WORD_RE.findall(inner)
-    if not (2 <= len(words) <= 8):
-        return False
 
-    prefix_raw = text[max(0, match.start() - 160) : match.start()]
-    prefix_safe = _ABBREV_DOT_RE.sub(r"\1<DOT>", prefix_raw)
-    sent_parts = re.split(r"(?<=[.!?])\s+|\n", prefix_safe)
-    same_sent_prefix = (sent_parts[-1] if sent_parts else prefix_safe).replace("<DOT>", ".")
-    if _REVIEWER_QUOTE_CONTEXT_RE.search(same_sent_prefix):
+def _is_exempt_colon(text: str, match: re.Match[str]) -> bool:
+    """Exempt legitimate colons: ratios, times, URLs, figure/table labels, and list lead-ins."""
+    pos = match.start()
+    before = text[max(0, pos - 40) : pos]
+    after = text[pos + 1 : min(len(text), pos + 40)]
+
+    # 1. Ratio or time (digits on both sides, allowing optional whitespace).
+    if re.search(r"\d\s*$", before) and re.match(r"^\s*\d", after):
         return True
-
-    suffix_raw = text[match.end() : min(len(text), match.end() + 80)]
-    suffix_safe = _ABBREV_DOT_RE.sub(r"\1<DOT>", suffix_raw)
-    same_sent_suffix = re.split(r"[.!?\n]", suffix_safe, maxsplit=1)[0].replace("<DOT>", ".")
-    if _POST_QUOTE_ATTRIBUTION_RE.search(same_sent_suffix):
+    # 2. URL scheme or protocol.
+    if after.startswith("//") or _URL_PREFIX_RE.search(before):
+        return True
+    # 3. Figure or table label (EN/ZH).
+    if _FIG_TABLE_PREFIX_RE.search(before):
+        return True
+    # 4. List lead-in: colon at line/text end, followed by newline, or explicit list intro.
+    if not after.strip() or after.startswith(("\n", "\r")):
+        return True
+    if _LIST_INTRO_PREFIX_RE.search(before) and _LIST_ITEM_FOLLOW_RE.match(after):
         return True
     return False
 
 
-def _collect_strings(obj: object, out: list[str]) -> None:
-    if isinstance(obj, str):
-        s = obj.strip()
-        if s:
-            out.append(s)
-    elif isinstance(obj, list):
-        for item in obj:
-            _collect_strings(item, out)
-    elif isinstance(obj, dict):
-        for val in obj.values():
-            _collect_strings(val, out)
+def _phrase_in_reviewer_comment(inner: str, reviewer_comment_text: str, *, is_zh: bool) -> bool:
+    if not reviewer_comment_text or not inner:
+        return False
+    cleaned = inner.strip(" \t\r\n.,;!?()[]{}")
+    if not cleaned:
+        return False
+    if is_zh:
+        norm_phrase = re.sub(r"\s+", "", cleaned)
+        norm_src = re.sub(r"\s+", "", reviewer_comment_text)
+        return bool(norm_phrase) and norm_phrase.lower() in norm_src.lower()
+    words = _EN_WORD_RE.findall(cleaned)
+    if not (2 <= len(words) <= 8):
+        return False
+    pat = r"\b" + r"\s+".join(re.escape(w) for w in words) + r"\b"
+    return bool(re.search(pat, reviewer_comment_text, flags=re.IGNORECASE))
 
 
-def _extract_unit_evidence_text(unit: dict, content: dict) -> str:
-    parts: list[str] = []
-    for source in (
-        content.get("evidence"),
-        content.get("evidence_notes"),
-        unit.get("evidence"),
-        unit.get("evidence_notes"),
-    ):
-        _collect_strings(source, parts)
-    return "\n".join(parts)
-
-
-def scan_text(text: str, *, skip_ai_style: bool = False, cross_check_text: str = "") -> list[tuple[str, str]]:
-    """Scan text for risk patterns.
-
-    cross_check_text: when provided, fabricated_statistics hits are suppressed if
-    every matched statistical expression also appears in cross_check_text
-    (revised_excerpt_en, original_excerpt_en, or unit evidence), meaning the
-    statistic is grounded in the manuscript or provided evidence rather than
-    invented.
+def _is_reviewer_quote_context(
+    text: str,
+    match: re.Match[str],
+    *,
+    reviewer_comment_text: str = "",
+    allow_reviewer_quote_exempt: bool = False,
+) -> bool:
+    """Return True iff match is a verbatim quote verified in reviewer_comment_text
+    with explicit reviewer/referee/editor attribution in the same sentence.
     """
+    if not allow_reviewer_quote_exempt or not reviewer_comment_text:
+        return False
+    inner = match.group(0).strip('"\u201c\u201d').strip()
+    if not inner:
+        return False
+
+    is_zh = bool(_CJK_RE.search(inner))
+    if not is_zh:
+        words = _EN_WORD_RE.findall(inner)
+        if not (2 <= len(words) <= 8):
+            return False
+
+    prefix_raw = text[max(0, match.start() - 180) : match.start()]
+    prefix_safe = _ABBREV_DOT_RE.sub(r"\1<DOT>", prefix_raw)
+    sent_parts = re.split(r"(?<=[.!?。！？；])\s+|\n", prefix_safe)
+    same_sent_prefix = (sent_parts[-1] if sent_parts else prefix_safe).replace("<DOT>", ".")
+
+    suffix_raw = text[match.end() : min(len(text), match.end() + 120)]
+    suffix_safe = _ABBREV_DOT_RE.sub(r"\1<DOT>", suffix_raw)
+    same_sent_suffix = re.split(r"[.!?。！？；\n]", suffix_safe, maxsplit=1)[0].replace("<DOT>", ".")
+
+    same_sent = same_sent_prefix + " " + same_sent_suffix
+    has_attribution = (
+        bool(_EN_REVIEWER_SUBJECT_RE.search(same_sent))
+        or bool(_ZH_REVIEWER_SUBJECT_RE.search(same_sent))
+    )
+    if not has_attribution:
+        return False
+
+    return _phrase_in_reviewer_comment(inner, reviewer_comment_text, is_zh=is_zh)
+
+
+def _load_source_stat_cache(
+    source_dir: Path,
+    label: str,
+    fatal_errors: list[str],
+    *,
+    optional: bool = False,
+) -> dict[str, set[str]]:
+    """Pre-extract normalized statistics per unit_id from manuscript_units or si_units."""
+    cache: dict[str, set[str]] = {}
+    if not source_dir.exists():
+        if not optional:
+            return cache
+        return cache
+    if not source_dir.is_dir():
+        fatal_errors.append(f"{label} path is not a directory: {source_dir}")
+        return cache
+    try:
+        files = sorted(source_dir.glob("*.json"))
+    except OSError as exc:
+        fatal_errors.append(f"failed to list {label} directory ({source_dir}): {exc}")
+        return cache
+
+    for fp in files:
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            fatal_errors.append(f"invalid JSON in {label} ({fp.name}): {exc}")
+            continue
+        if not isinstance(data, dict):
+            fatal_errors.append(f"invalid JSON in {label} ({fp.name}): top-level must be object")
+            continue
+        uid = str(data.get("unit_id") or fp.stem).strip()
+        if not uid:
+            continue
+        parts: list[str] = []
+        txt = data.get("text")
+        if isinstance(txt, str) and txt.strip():
+            parts.append(txt)
+        caps = data.get("figure_captions")
+        if isinstance(caps, list):
+            parts.extend(str(c) for c in caps if isinstance(c, str) and c.strip())
+        cache[uid] = _extract_stat_expressions("\n".join(parts))
+    return cache
+
+
+def scan_text(
+    text: str,
+    *,
+    skip_ai_style: bool = False,
+    cross_check_text: str = "",
+    trusted_stats: set[str] | frozenset[str] | None = None,
+    reviewer_comment_text: str = "",
+    allow_reviewer_quote_exempt: bool = False,
+) -> list[tuple[str, str]]:
+    """Scan text for risk patterns with strict attribution and trusted statistics grounding."""
     hits: list[tuple[str, str]] = []
     for category, patterns in RISK_PATTERNS.items():
         if skip_ai_style and category in AI_STYLE_CATEGORIES:
             continue
         for pattern in patterns:
-            if category == "fabricated_statistics" and cross_check_text:
+            if category == "fabricated_statistics":
                 matches = list(re.finditer(pattern, text, flags=re.IGNORECASE))
                 if not matches:
                     continue
-                if all(_stat_grounded_in_text(text, m, cross_check_text) for m in matches):
-                    continue  # All statistics grounded in revised/original excerpt or evidence
+                if (cross_check_text or trusted_stats) and all(
+                    _stat_grounded_in_text(text, m, cross_check_text, trusted_stats)
+                    for m in matches
+                ):
+                    continue
                 hits.append((category, pattern))
             elif category == "ai_scare_quote":
                 matches = list(re.finditer(pattern, text, flags=re.IGNORECASE))
                 if not matches:
                     continue
-                if all(_is_reviewer_quote_context(text, m) for m in matches):
-                    continue  # Short English quote inside explicit reviewer-attribution context
+                if all(
+                    _is_reviewer_quote_context(
+                        text,
+                        m,
+                        reviewer_comment_text=reviewer_comment_text,
+                        allow_reviewer_quote_exempt=allow_reviewer_quote_exempt,
+                    )
+                    for m in matches
+                ):
+                    continue
+                hits.append((category, pattern))
+            elif category == "ai_explanatory_colon":
+                matches = list(re.finditer(pattern, text, flags=re.IGNORECASE))
+                if not matches:
+                    continue
+                if all(_is_exempt_colon(text, m) for m in matches):
+                    continue
                 hits.append((category, pattern))
             else:
                 if re.search(pattern, text, flags=re.IGNORECASE):
@@ -364,11 +501,25 @@ def main() -> int:
     parser.add_argument("--project-root", default="", help="Scan all units/*.json in a project")
     args = parser.parse_args()
 
-    _HARD = FABRICATION_CATEGORIES | HARD_STYLE_CATEGORIES
+    _HARD = FABRICATION_CATEGORIES | {"overpromise"} | HARD_STYLE_CATEGORIES
     all_hits: list[tuple[str, str, str]] = []  # (source, category, pattern)
+    fatal_errors: list[str] = []
 
     if args.project_root:
         root = Path(args.project_root)
+        ledger, ledger_err = load_user_confirmations(root)
+        if ledger_err is not None:
+            fatal_errors.append(ledger_err)
+
+        ms_stat_cache = _load_source_stat_cache(root / "manuscript_units", "manuscript_units", fatal_errors, optional=True)
+        si_stat_cache = _load_source_stat_cache(root / "si_units", "si_units", fatal_errors, optional=True)
+
+        if fatal_errors:
+            print("RISK_CHECK: FAIL (hard risk detected)")
+            for err in fatal_errors:
+                print(f"- [project] ledger_or_source_error: {err}")
+            return 1
+
         units_dir = root / "units"
         if not units_dir.exists():
             print(f"RISK_CHECK: SKIP (no units dir: {units_dir})")
@@ -382,29 +533,73 @@ def main() -> int:
                 comment_units.append(unit)
             uid = unit.get("unit_id", p.name)
             content = unit.get("content") if isinstance(unit.get("content"), dict) else {}
+            links = unit.get("links") if isinstance(unit.get("links"), dict) else {}
+
             response_en = str(content.get("response_en", "") or "")
             revised_en = str(content.get("revised_excerpt_en", "") or "")
             original_en = str(content.get("original_excerpt_en", "") or "")
+            reviewer_comment_en = str(content.get("reviewer_comment_en", "") or "")
+            reviewer_comment_zh = str(content.get("reviewer_comment_zh", "") or "")
             response_zh = str(content.get("response_zh", "") or "")
             revised_zh = str(content.get("revised_excerpt_zh", "") or "")
-            evidence_text = _extract_unit_evidence_text(unit, content)
-            cross_check_en = "\n".join(x for x in (revised_en, original_en, evidence_text) if x)
-            # Fabrication patterns only scan response_en.
-            # Pass revised_en + original_en + unit evidence as cross_check: if the same
-            # statistic appears in any of them, it is reported faithfully and not fabricated.
-            for cat, pat in scan_text(response_en, skip_ai_style=is_email, cross_check_text=cross_check_en):
+
+            # Trusted statistics pool: current unit original_excerpt_en + reviewer_comment_en +
+            # linked manuscript_units + linked si_units + fingerprint-verified user_stat ledger entries.
+            trusted_stats: set[str] = set()
+            trusted_stats.update(_extract_stat_expressions(original_en))
+            trusted_stats.update(_extract_stat_expressions(reviewer_comment_en))
+            m_links = links.get("manuscript_unit_ids")
+            if isinstance(m_links, list):
+                for mid in m_links:
+                    if isinstance(mid, str) and mid in ms_stat_cache:
+                        trusted_stats.update(ms_stat_cache[mid])
+            s_links = links.get("si_unit_ids")
+            if isinstance(s_links, list):
+                for sid in s_links:
+                    if isinstance(sid, str) and sid in si_stat_cache:
+                        trusted_stats.update(si_stat_cache[sid])
+            for u_stat in get_valid_user_confirmed_stats(unit, ledger=ledger):
+                norm_st = _normalize_stat_expr(u_stat)
+                if norm_st:
+                    trusted_stats.add(norm_st)
+                trusted_stats.update(_extract_stat_expressions(u_stat))
+
+            cross_check_en = "\n".join(x for x in (original_en, reviewer_comment_en) if x)
+
+            # response_en: full scan including fabrication + hard style; verbatim reviewer quote allowed.
+            for cat, pat in scan_text(
+                response_en,
+                skip_ai_style=is_email,
+                cross_check_text=cross_check_en,
+                trusted_stats=trusted_stats,
+                reviewer_comment_text=reviewer_comment_en,
+                allow_reviewer_quote_exempt=not is_email,
+            ):
                 all_hits.append((uid, cat, pat))
-            # AI style + overpromise also scan revised_excerpt (but NOT fabrication categories)
-            for cat, pat in scan_text(revised_en, skip_ai_style=is_email):
+
+            # revised_excerpt_en: AI style + overpromise + hard style; no reviewer quote exemption.
+            for cat, pat in scan_text(
+                revised_en,
+                skip_ai_style=is_email,
+                allow_reviewer_quote_exempt=False,
+            ):
                 if cat not in FABRICATION_CATEGORIES:
                     all_hits.append((uid, cat, pat))
-            # Scan Chinese response/excerpt for WARN-level AI clichés (non-blocking)
-            for zh_text in (response_zh, revised_zh):
-                if not zh_text.strip() or zh_text.strip() in {"无", "N/A", "None"}:
+
+            # Chinese response & revised excerpt: scan hard style + overpromise + soft clichés (skip fabrication).
+            zh_comment_pool = "\n".join(x for x in (reviewer_comment_zh, reviewer_comment_en) if x)
+            for zh_text, allow_quote in ((response_zh, not is_email), (revised_zh, False)):
+                if not zh_text.strip() or zh_text.strip() in {"无", "N/A", "None", "无修改", "无需修改"}:
                     continue
-                for cat, pat in scan_text(zh_text, skip_ai_style=is_email):
-                    if cat not in _HARD:
+                for cat, pat in scan_text(
+                    zh_text,
+                    skip_ai_style=is_email,
+                    reviewer_comment_text=zh_comment_pool if allow_quote else "",
+                    allow_reviewer_quote_exempt=allow_quote,
+                ):
+                    if cat not in FABRICATION_CATEGORIES:
                         all_hits.append((uid, cat, pat))
+
         # Structural repetition check across comment units only
         for cat, msg in _check_structural_repetition(comment_units):
             all_hits.append(("cross-unit", cat, msg))
@@ -414,12 +609,20 @@ def main() -> int:
         for uid, cat, msg in _check_zh_sentence_length(comment_units):
             all_hits.append((uid, cat, msg))
     elif args.file:
-        text = Path(args.file).read_text(encoding="utf-8")
-        for cat, pat in scan_text(text):
+        target_file = Path(args.file)
+        if not target_file.exists() or not target_file.is_file():
+            sys.stderr.write(f"ERROR: input file not found or not a regular file: {target_file}\n")
+            return 2
+        try:
+            text = target_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            sys.stderr.write(f"ERROR: failed to read input file ({target_file}): {exc}\n")
+            return 2
+        for cat, pat in scan_text(text, allow_reviewer_quote_exempt=False):
             all_hits.append((args.file, cat, pat))
     else:
         text = sys.stdin.read()
-        for cat, pat in scan_text(text):
+        for cat, pat in scan_text(text, allow_reviewer_quote_exempt=False):
             all_hits.append(("stdin", cat, pat))
 
     # Separate hard risks (pipeline-blocking) from soft risks (warn-only)
