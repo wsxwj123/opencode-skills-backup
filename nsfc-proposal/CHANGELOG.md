@@ -1,5 +1,9 @@
 # Changelog - NSFC Proposal Skill
 
+## [2.45.0] - 2026-12-04
+
+第三十四轮（nsfc-revert，版本 2.45.0）。将 `nsfc-proposal/` 目录内容恢复至重构前提交 `1bd2d9ad`，保留现行版本历史并在顶部新增本节记录。回退原因在于 `2.44.0` 重构引入的确定性脚本 `p3_gate.py` 存在单节自签与范围偏弱缺陷，删减 15 份参考文档后造成死链、流程顺序冲突以及防编造文献与润色合并指引缺失。本次移除重构期新增的 4 个文件（`references/core-rules.md`、`references/scripts-reference.md`、`references/workflow-write.md`、`scripts/p3_gate.py`），恢复被删的 15 份参考文档、P3 至 P6 独立盲检机制以及 12 项 `p7-dod` 终审清单，还原相关脚本至 `1bd2d9ad` 基线。同时完整保留 `d111c892`（物理排版估算与常规技术自动豁免）与 `0f783520`（中心假说一对多拓扑校验与监工卡文案修复）两项既有功能改动。门禁七件、共享库以及其余七个技能均未改动。
+
 ## [2.44.0] - 2026-11-30
 
 第三十三轮（option3-streamline，P0 规则对齐/参数护栏/P3 确定性防死锁 + P1 去双轨文档瘦身，版本 2.44.0）：① `consistency_mapper.py` 同步 `RULE_DOC["V-02"]`（1:N 拓扑覆盖）与 `RULE_DOC["V-12"]`（核心/高风险方法经 `is_key_risk=true` 强制、常规成熟技术经 `is_routine=true` 或内置关键词自动豁免），补齐坏 JSON exit 2 处理与 `mapped_from_m`/`supports_m` 及反向 `mapped_from_rc` 兼容，新增 UTF-8 stdio 保护；② `word_counter.py page-estimate` 补齐负数与除零参数护栏（exit 2），在 `dod_checklist.json` 的 `p7-dod` 新增独立项 `N69` 接入 `--detailed` 图文表参综合页数估算（保留 `N21/N27/N37/N38/N46` 逐字节不变），同步更新 `N10`/`N16`/`N25`/`N44`/`N50`；③ 新增确定性收口脚本 `scripts/p3_gate.py`（支持 `--scope P3_1|all` 双触发时序，4 项确定性硬检全通原子签发 `.review_pass/P3_1.json` 解除 F10 死锁，业务失败 exit 1 原子删脏标记，环境/参数错 exit 2 保标记），全稿独立盲检收敛为 3 次（P1/P2/P7）；④ 废除设计层/执行层双轨文档，`references/` 由 22 份合并至 10 份单一真源（新增 `core-rules.md`/`workflow-write.md`/`scripts-reference.md`，删除 15 份旧双轨文件），`SKILL.md` 瘦身至 18 KB 以内并清零 `mcp__paper-search-mcp__` 旧前缀。
