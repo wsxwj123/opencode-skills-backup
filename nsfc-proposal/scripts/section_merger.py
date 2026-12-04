@@ -3,17 +3,9 @@
 
 from __future__ import annotations
 
-import sys as _sys
-try:  # Windows GBK 控制台/管道捕获下中文 JSON 输出防 UnicodeEncodeError
-    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    _sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-except Exception:
-    pass
-
 import argparse
 import copy
 import json
-import os
 import re
 import subprocess
 from pathlib import Path
@@ -314,87 +306,18 @@ def _superscript_citations(docx_path: Path) -> int:
     return changed
 
 
-def _resolve_reference_docx(
-    project_root: Path | None,
-    explicit_ref: Path | None = None,
-) -> tuple[Path | None, list[Path], str | None]:
-    """按优先级解析 pandoc 参考模板 reference.docx：
-    1) 显式传入的 --reference-doc（缺失则直接报错，不静默回退）；
-    2) <project_root>/templates/reference.docx；
-    3) <project_root>/reference.docx；
-    4) 技能内置目录 <skill_dir>/templates/reference.docx。
-    """
-    if explicit_ref is not None:
-        exp = explicit_ref.expanduser()
-        if exp.is_file():
-            return exp, [exp], None
-        return None, [exp], f"指定的 reference.docx 模板不存在: {exp}"
-
-    candidates: list[Path] = []
-    seen: set[Path] = set()
-
-    def _add(p: Path) -> None:
-        try:
-            key = p.resolve()
-        except OSError:
-            key = p
-        if key not in seen:
-            seen.add(key)
-            candidates.append(p)
-
-    if project_root is not None:
-        _add(project_root / "templates" / "reference.docx")
-        _add(project_root / "reference.docx")
-
-    script_base = Path(__file__).resolve().parent.parent
-    _add(script_base / "templates" / "reference.docx")
-
-    # 仅当脚本作为用户项目副本运行（非技能根目录 / staged 技能目录）时，才回退定位来源技能内置模板
-    if not (script_base / "SKILL.md").is_file():
-        if project_root is not None:
-            origin_file = project_root / ".state" / "skill_origin.json"
-            if origin_file.is_file():
-                try:
-                    origin = json.loads(origin_file.read_text(encoding="utf-8"))
-                    sdir = origin.get("skill_dir") if isinstance(origin, dict) else None
-                    if isinstance(sdir, str) and sdir.strip():
-                        _add(Path(sdir.strip()) / "templates" / "reference.docx")
-                except (OSError, ValueError):
-                    pass
-        for env_key in ("TESTKIT_SKILLS_ROOT", "ORCH_SKILLS_ROOT"):
-            env_val = (os.environ.get(env_key) or "").strip()
-            if env_val:
-                _add(Path(env_val) / "nsfc-proposal" / "templates" / "reference.docx")
-        home = Path.home()
-        _add(home / ".claude" / "skills" / "nsfc-proposal" / "templates" / "reference.docx")
-        _add(home / ".codex" / "skills" / "nsfc-proposal" / "templates" / "reference.docx")
-
-    for cand in candidates:
-        if cand.is_file():
-            return cand, candidates, None
-    return None, candidates, None
-
-
-def merge_docx(
-    md_path: Path,
-    docx_path: Path,
-    root: Path | None = None,
-    reference_doc: Path | None = None,
-) -> dict:
+def merge_docx(md_path: Path, docx_path: Path) -> dict:
     docx_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = ["pandoc", "-f", "markdown+superscript+subscript", str(md_path), "-o", str(docx_path)]
-    # 默认套用国自然字体模板（正文宋体小四+黑体标题，eastAsia 已锁），按优先级回退查找，
-    # 全部缺失时硬失败让用户重生成，不静默产出字体不受控的 docx。
-    project_root = Path(root).resolve() if root is not None else Path.cwd().resolve()
-    reference_docx, tried, explicit_err = _resolve_reference_docx(project_root, reference_doc)
-    if explicit_err is not None:
-        return {"ok": False, "error": explicit_err}
-    if reference_docx is None:
-        tried_str = ", ".join(str(p) for p in tried)
+    # 默认套用国自然字体模板（正文宋体小四+黑体标题，eastAsia 已锁）。
+    # 模板是已提交的样式资产，缺失=安装损坏。硬失败让用户重生成，
+    # 不要 silently 产出字体不受控的 docx。
+    reference_docx = Path(__file__).resolve().parent.parent / "templates" / "reference.docx"
+    if not reference_docx.exists():
         return {
             "ok": False,
             "error": (
-                f"reference.docx 模板缺失: {tried_str}。"
+                f"reference.docx 模板缺失: {reference_docx}。"
                 "请先运行 `python scripts/make_reference_docx.py` 重新生成后再导出 docx。"
             ),
         }
@@ -434,11 +357,10 @@ def main() -> int:
     p_merge.add_argument("--only", default="", help="Comma-separated section filenames or aliases, e.g. P1_立项依据.md,P2,REF_参考文献.md")
     p_merge.add_argument("--root", default=None, help=root_help)
 
-    p_docx = sub.add_parser("merge-docx", formatter_class=argparse.RawTextHelpFormatter)
+    p_docx = sub.add_parser("merge-docx")
     p_docx.add_argument("--input", default="output/申请书_合并.md")
     p_docx.add_argument("--output", default="output/申请书_合并.docx")
     p_docx.add_argument("--root", default=None, help=root_help)
-    p_docx.add_argument("--reference-doc", default=None, help="显式指定 pandoc reference.docx 模板路径（最高优先级）")
 
     p_valid = sub.add_parser("validate-order")
     p_valid.add_argument("--sections-dir", default="sections")
@@ -471,8 +393,7 @@ def main() -> int:
         return 0
 
     if args.cmd == "merge-docx":
-        ref_doc = Path(args.reference_doc) if getattr(args, "reference_doc", None) else None
-        result = merge_docx(Path(args.input), Path(args.output), root=Path(_resolve_root(args)), reference_doc=ref_doc)
+        result = merge_docx(Path(args.input), Path(args.output))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get("ok") else 2
 

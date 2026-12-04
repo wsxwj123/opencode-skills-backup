@@ -228,13 +228,6 @@ def _run_check(args) -> int:
 
 
 def main() -> int:
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
-
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -282,28 +275,6 @@ def main() -> int:
         return 0
 
     if args.cmd == "page-estimate":
-        bad_params: list[str] = []
-        if args.total_words < 0:
-            bad_params.append(f"total_words={args.total_words} 须为非负整数")
-        if args.words_per_page <= 0:
-            bad_params.append(f"--words-per-page={args.words_per_page} 须为正整数")
-        if args.figures < 0:
-            bad_params.append(f"--figures={args.figures} 须为非负整数")
-        if args.tables < 0:
-            bad_params.append(f"--tables={args.tables} 须为非负整数")
-        if args.refs < 0:
-            bad_params.append(f"--refs={args.refs} 须为非负整数")
-        if not math.isfinite(args.fig_page_equiv) or args.fig_page_equiv < 0:
-            bad_params.append(f"--fig-page-equiv={args.fig_page_equiv} 须为非负有限实数")
-        if not math.isfinite(args.table_page_equiv) or args.table_page_equiv < 0:
-            bad_params.append(f"--table-page-equiv={args.table_page_equiv} 须为非负有限实数")
-        if args.refs_per_page <= 0:
-            bad_params.append(f"--refs-per-page={args.refs_per_page} 须为正整数")
-        if args.warning_threshold < 0:
-            bad_params.append(f"--warning-threshold={args.warning_threshold} 须为非负整数")
-        if bad_params:
-            print("ERROR: page-estimate 参数非法：" + "；".join(bad_params), file=sys.stderr)
-            return 2
         if args.detailed:
             res = estimate_pages_detailed(
                 total_words=args.total_words,
@@ -322,9 +293,6 @@ def main() -> int:
         return 0
 
     if args.cmd == "summary":
-        if args.words_per_page <= 0:
-            print(f"ERROR: --words-per-page={args.words_per_page} 须为正整数", file=sys.stderr)
-            return 2
         print(json.dumps(summary(Path(args.sections_dir), args.pattern, args.words_per_page), ensure_ascii=False, indent=2))
         return 0
 

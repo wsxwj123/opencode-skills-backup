@@ -144,17 +144,6 @@ def append_context(root: Path, content: str) -> None:
         f.write(content.strip() + "\n\n")
 
 
-INIT_SCRIPTS_JSON_WHITELIST = ("gate_registry.json",)
-
-INIT_REFERENCES_FILES = (
-    "dod_checklist.json",
-    "anti_ai_prose_rules.md",
-    "prep_subagent_prompt.md",
-    "section_writer_prompt.md",
-    "headless_heading_prompt.md",
-)
-
-
 def init_project(root: Path, force_shared: bool = False) -> None:
     # PROJECT_ROOT 归属冲突检测(fail-closed)：写任何东西之前，若该目录 project_state.json
     # 已被别的技能占用(skill 非空且≠nsfc-proposal)，拒绝，避免两技能同目录互相覆盖 state。
@@ -170,49 +159,19 @@ def init_project(root: Path, force_shared: bool = False) -> None:
     for d in ["sections", "output", "data", ".state", "snapshots"]:
         (root / d).mkdir(parents=True, exist_ok=True)
 
-    # 自包含：把技能 scripts/*.py 与白名单 JSON 拷进项目 scripts/，使 SKILL 命令
+    # 自包含：把技能 scripts/*.py 全量拷进项目 scripts/，使 SKILL 命令
     # `python3 scripts/xxx.py` 在项目目录可直接运行（state_manager 还 import 同目录
-    # consistency_mapper/diagnosis_engine/citation_validator/word_counter，必须全量拷）；
-    # JSON 严格走白名单（仅 gate_registry.json），避免把 hook_heartbeat.json 等运行时状态误拷进新项目。
+    # consistency_mapper/diagnosis_engine/citation_validator/word_counter，必须全量拷）。
     src_dir = Path(__file__).resolve().parent
     dst_dir = root / "scripts"
     if src_dir.resolve() != dst_dir.resolve():
         dst_dir.mkdir(parents=True, exist_ok=True)
-        for src in glob.glob(str(src_dir / "*.py")):
+        # 拷 *.py 与 *.json（gate_registry.json 等必须进项目），跳过 test_*.py（测试不进产物）
+        for src in glob.glob(str(src_dir / "*.py")) + glob.glob(str(src_dir / "*.json")):
             name = os.path.basename(src)
             if name.startswith("test_"):
                 continue
             shutil.copy2(src, dst_dir / name)
-        for json_name in INIT_SCRIPTS_JSON_WHITELIST:
-            src_json = src_dir / json_name
-            if src_json.is_file():
-                shutil.copy2(src_json, dst_dir / json_name)
-
-    # 同步拷贝核心 references/ 文件，确保新项目执行 delegate_review.py / dod_project.py /
-    # delegate_write.py 时不因缺失 references/ 报错。
-    src_refs_dir = src_dir.parent / "references"
-    dst_refs_dir = root / "references"
-    if src_refs_dir.is_dir() and src_refs_dir.resolve() != dst_refs_dir.resolve():
-        dst_refs_dir.mkdir(parents=True, exist_ok=True)
-        for ref_name in INIT_REFERENCES_FILES:
-            src_ref = src_refs_dir / ref_name
-            if src_ref.is_file():
-                shutil.copy2(src_ref, dst_refs_dir / ref_name)
-
-    # 同步拷贝样式模板 templates/reference.docx，避免新项目执行 merge-docx 时因缺失模板阻断。
-    src_tpl_dir = src_dir.parent / "templates"
-    dst_tpl_dir = root / "templates"
-    dst_tpl_dir.mkdir(parents=True, exist_ok=True)
-    src_ref_docx = src_tpl_dir / "reference.docx"
-    dst_ref_docx = dst_tpl_dir / "reference.docx"
-    if src_ref_docx.is_file() and src_ref_docx.resolve() != dst_ref_docx.resolve():
-        shutil.copy2(src_ref_docx, dst_ref_docx)
-
-    # 记录初始化来源技能目录，供项目内副本脚本（如 section_merger.py）在本地模板缺失时回退查找内置资产。
-    save_json(
-        root / ".state/skill_origin.json",
-        {"skill": "nsfc-proposal", "skill_dir": str(src_dir.parent.resolve())},
-    )
 
     save_json(root / "proposal_profile.json", DEFAULT_PROFILE)
     save_json(root / "data/literature_index.json", {"metadata": {"verification_status": "pending"}, "entries": []})
