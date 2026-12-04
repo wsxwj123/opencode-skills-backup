@@ -25,6 +25,7 @@ from rebuttal_rules import (  # noqa: E402
     resolve_cross_ref_target,
     validate_project_structure,
 )
+from risk_check import evaluate_project_risk  # noqa: E402
 
 EMPTY_EMAIL_SHA256 = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 _PLACEHOLDER_MARKERS = ("待ai", "ai_fill_required", "not provided by user", "[todo:")
@@ -50,6 +51,10 @@ class UndraftedEmailError(Exception):
 
 class UnreadyContentError(Exception):
     """Raised when rendered fields still contain placeholders, deferred text, or invalid cross_ref."""
+
+
+class RiskCheckError(Exception):
+    """Raised when formal docx export fails project risk check."""
 
 
 def _read_json_dict(path: Path, label: str) -> dict[str, Any]:
@@ -258,6 +263,8 @@ def build_response_docx(
     if ledger_err is not None:
         raise RenderInputError(ledger_err)
 
+    Document, WD_TABLE_ALIGNMENT, WD_ALIGN_PARAGRAPH, parse_xml, nsdecls, Inches, Pt, RGBColor = _import_docx()
+
     state_data = struct["state"] or {}
     index_data = struct["index"]
     units = struct["units"]
@@ -444,7 +451,11 @@ def build_response_docx(
                                     allow_deferred_npu=unit_allow_deferred_npu,
                                 )
 
-    Document, WD_TABLE_ALIGNMENT, WD_ALIGN_PARAGRAPH, parse_xml, nsdecls, Inches, Pt, RGBColor = _import_docx()
+    if not internal_draft:
+        risk_rc, risk_lines = evaluate_project_risk(project_root)
+        if risk_rc != 0:
+            msg = "\n".join(risk_lines).strip() or "RISK_CHECK: FAIL (hard risk detected)"
+            raise RiskCheckError(msg)
 
     def _set_cell_background(cell, color_hex: str) -> None:
         shading_elm = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{color_hex}"/>')
@@ -834,7 +845,7 @@ def main() -> int:
             allow_placeholder=args.allow_placeholder,
             allow_deferred=args.allow_deferred,
         )
-    except (UndraftedEmailError, UnreadyContentError) as exc:
+    except (UndraftedEmailError, UnreadyContentError, RiskCheckError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     except RenderInputError as exc:
