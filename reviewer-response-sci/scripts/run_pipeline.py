@@ -12,6 +12,12 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from rebuttal_rules import configure_utf8_stdio  # noqa: E402
+
 try:
     import fcntl
 except Exception:  # pragma: no cover
@@ -48,20 +54,37 @@ def _input_sha256_or_sentinel(path_str: str) -> str:
         return "unreadable:v1"
 
 
-# resume v2 合同覆盖面：build/strict gate/render/unit schema 任一字节变化都使
-# 旧 checkpoint 失效（内容摘要，不是 size/mtime）。
-_CONTRACT_FILES = (
+# Two-tier resume signature v3:
+# Tier 1 (build_signature): inputs + 5 build/core contract files.
+# Tier 2 (downstream_signature): build_signature + downstream CLI switches +
+#   units/*.json content digests + project metadata digests + 11 downstream files.
+_BUILD_CONTRACT_FILES = (
+    "scripts/preflight.py",
     "scripts/build_full_package.py",
     "scripts/strict_gate.py",
     "scripts/render_from_atomic_json.py",
     "references/atomic-unit-schema.json",
 )
+_DOWNSTREAM_CONTRACT_FILES = (
+    "scripts/rebuttal_rules.py",
+    "scripts/final_content_gate.py",
+    "scripts/consistency_check.py",
+    "scripts/final_consistency_report.py",
+    "scripts/html_format_check.py",
+    "scripts/risk_check.py",
+    "scripts/citation_guard.py",
+    "scripts/citation_ref_tracker.py",
+    "scripts/state_manager.py",
+    "scripts/render_docx.py",
+    "references/consistency-rules.json",
+)
+_UPSTREAM_STEPS = {"preflight", "build"}
 
 
-def _pipeline_contract_sha256() -> str:
+def _files_contract_sha256(rel_paths: tuple[str, ...]) -> str:
     skill_root = Path(__file__).resolve().parent.parent
     digest = hashlib.sha256()
-    for rel in _CONTRACT_FILES:
+    for rel in rel_paths:
         digest.update(rel.encode("utf-8"))
         digest.update(b"\0")
         try:
@@ -72,26 +95,67 @@ def _pipeline_contract_sha256() -> str:
     return digest.hexdigest()
 
 
-def _signature(args: argparse.Namespace) -> str:
+def _units_dir_sha256(project_root: Path) -> str:
+    units_dir = project_root / "units"
+    digest = hashlib.sha256()
+    if not units_dir.exists() or not units_dir.is_dir():
+        return "missing:v1"
+    try:
+        files = sorted(units_dir.glob("*.json"))
+    except OSError:
+        return "unreadable:v1"
+    for fp in files:
+        digest.update(fp.name.encode("utf-8"))
+        digest.update(b"\0")
+        try:
+            digest.update(fp.read_bytes())
+        except OSError:
+            digest.update(b"unreadable:v1")
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _build_signature(args: argparse.Namespace) -> str:
     payload = {
-        "signature_version": 2,
+        "signature_version": 3,
         "comments": str(Path(args.comments).resolve()),
         "manuscript": str(Path(args.manuscript).resolve()),
         "si": str(Path(args.si).resolve()) if args.si else "",
         "project_root": str(Path(args.project_root).resolve()),
         "output_html": str(Path(args.output_html).resolve()),
         "title": args.title,
-        "require_links": bool(args.require_links),
-        "allow_placeholder": bool(args.allow_placeholder),
-        "fail_on_conflict": bool(args.fail_on_conflict),
-        "fail_on_gap": bool(args.fail_on_gap),
-        # round22：路径相同不等于内容相同——三输入字节 SHA-256 进签名
+        "force_shared": bool(args.force_shared),
         "input_sha256": {
             "comments": _input_sha256_or_sentinel(args.comments),
             "manuscript": _input_sha256_or_sentinel(args.manuscript),
             "si": _input_sha256_or_sentinel(args.si) if args.si else "absent:v1",
         },
-        "pipeline_contract_sha256": _pipeline_contract_sha256(),
+        "build_contract_sha256": _files_contract_sha256(_BUILD_CONTRACT_FILES),
+    }
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _downstream_signature(args: argparse.Namespace, build_sig: str) -> str:
+    project_root = Path(args.project_root)
+    payload = {
+        "signature_version": 3,
+        "build_signature": build_sig,
+        "require_links": bool(args.require_links),
+        "allow_placeholder": bool(args.allow_placeholder),
+        "fail_on_conflict": bool(args.fail_on_conflict),
+        "fail_on_gap": bool(args.fail_on_gap),
+        "output_docx": str(Path(args.output_docx).resolve()) if args.output_docx else "",
+        "internal_draft": bool(args.internal_draft),
+        "allow_deferred": bool(args.allow_deferred),
+        "downstream_contract_sha256": _files_contract_sha256(_DOWNSTREAM_CONTRACT_FILES),
+        "units_sha256": _units_dir_sha256(project_root),
+        "project_files_sha256": {
+            "index.json": _input_sha256_or_sentinel(str(project_root / "index.json")),
+            "citation_registry.json": _input_sha256_or_sentinel(str(project_root / "citation_registry.json")),
+            "logs/user_confirmations.json": _input_sha256_or_sentinel(
+                str(project_root / "logs" / "user_confirmations.json")
+            ),
+        },
     }
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -118,28 +182,33 @@ def _load_checkpoint(path: Path) -> dict:
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"WARNING: corrupt pipeline checkpoint ignored ({path}): {exc}\n")
         return {}
+    if not isinstance(data, dict):
+        sys.stderr.write(f"WARNING: non-object pipeline checkpoint ignored ({path})\n")
+        return {}
+    return data
 
 
 def _save_checkpoint(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def _configure_utf8_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if callable(reconfigure):
-            try:
-                reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    try:
+        tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def main() -> int:
-    _configure_utf8_stdio()
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="One-shot pipeline: preflight + build + gates + report + html gate")
     parser.add_argument("--comments", required=True)
     parser.add_argument("--manuscript", required=True)
@@ -148,6 +217,7 @@ def main() -> int:
     parser.add_argument("--output-html", required=True)
     parser.add_argument("--output-docx", default="", help="Optional formal Word response letter output path")
     parser.add_argument("--internal-draft", action="store_true", help="Pass --internal-draft to render_docx when --output-docx is specified")
+    parser.add_argument("--allow-deferred", action="store_true", help="Pass --allow-deferred to render_docx (requires --internal-draft and --output-docx)")
     parser.add_argument("--title", default="Reviewer Response Full Package")
     parser.add_argument("--require-links", action="store_true")
     parser.add_argument("--allow-placeholder", action="store_true", help="Allow placeholder revised text in strict gate")
@@ -156,6 +226,10 @@ def main() -> int:
     parser.add_argument("--resume", action="store_true", help="Resume from last successful checkpoint if signature matches")
     parser.add_argument("--force-shared", action="store_true", help="Allow running on a PROJECT_ROOT owned by another skill (skip ownership conflict check)")
     args = parser.parse_args()
+
+    if args.allow_deferred and not (args.internal_draft and args.output_docx):
+        sys.stderr.write("ERROR: --allow-deferred requires both --internal-draft and --output-docx\n")
+        return 2
 
     script_dir = Path(__file__).resolve().parent
     project_root = Path(args.project_root)
@@ -243,137 +317,183 @@ def main() -> int:
         ]
         if args.internal_draft:
             render_docx_cmd.append("--internal-draft")
-        if args.allow_placeholder:
+        if args.allow_deferred:
+            render_docx_cmd.append("--allow-deferred")
+        if args.allow_placeholder and args.internal_draft:
             render_docx_cmd.append("--allow-undrafted-email")
+            render_docx_cmd.append("--allow-placeholder")
+        elif args.allow_placeholder:
+            render_docx_cmd.append("--allow-placeholder")
         ALWAYS_RUN_STEPS.add("render_docx")
         steps.append(("render_docx", render_docx_cmd))
 
     tx_dir = project_root / "logs" / "transactions"
     ckpt_path = project_root / "logs" / "checkpoints" / "pipeline_checkpoint.json"
 
-    with _pipeline_lock(project_root):
-        # round22：signature 与输入 raw 摘要都在 pipeline lock 内计算；
-        # build 拿到期望摘要后在读取字节时二次核对（关闭 hash→read TOCTOU）。
-        sig = _signature(args)
-        expected_raw = {}
-        for label, value in (("comments", args.comments), ("manuscript", args.manuscript), ("si", args.si)):
-            if not value:
-                continue
-            digest = _input_sha256_or_sentinel(value)
-            if ":" not in digest:  # sentinel（missing/unreadable）交 preflight 报，不进期望表
-                expected_raw[label] = digest
-        if expected_raw:
-            build_cmd.extend(["--expected-raw-sha256-json", json.dumps(expected_raw, ensure_ascii=False)])
+    try:
+        with _pipeline_lock(project_root):
+            build_sig = _build_signature(args)
+            downstream_sig = _downstream_signature(args, build_sig)
 
-        checkpoint = _load_checkpoint(ckpt_path)
-        completed = set()
-        if args.resume and checkpoint.get("signature") == sig:
-            completed = set(checkpoint.get("completed_steps", []))
+            expected_raw = {}
+            for label, value in (("comments", args.comments), ("manuscript", args.manuscript), ("si", args.si)):
+                if not value:
+                    continue
+                digest = _input_sha256_or_sentinel(value)
+                if ":" not in digest:
+                    expected_raw[label] = digest
+            if expected_raw:
+                build_cmd.extend(["--expected-raw-sha256-json", json.dumps(expected_raw, ensure_ascii=False)])
 
-        logs = checkpoint.get("steps", []) if (args.resume and checkpoint.get("signature") == sig) else []
+            checkpoint = _load_checkpoint(ckpt_path)
+            completed: set[str] = set()
+            if args.resume and checkpoint.get("build_signature") == build_sig:
+                prev_completed = set(checkpoint.get("completed_steps", []))
+                if checkpoint.get("downstream_signature") == downstream_sig:
+                    completed = prev_completed
+                else:
+                    completed = prev_completed & _UPSTREAM_STEPS
 
-        checkpoint_state = {
-            "signature": sig,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "completed_steps": sorted(completed),
-            "steps": logs,
-        }
-        _save_checkpoint(ckpt_path, checkpoint_state)
+            tx_steps: list[dict] = []
 
-        pipeline_status = "pass"
-        failed_step = ""
-        failed_code = 0
-
-        for step, cmd in steps:
-            if step in completed and step not in ALWAYS_RUN_STEPS:
-                print(f"SKIP (resume): {step}")
-                continue
-            rc, dt = run(cmd)
-            status = "pass" if rc == 0 else "fail"
-            logs.append({"step": step, "cmd": cmd, "duration_sec": round(dt, 3), "status": status, "return_code": rc})
-            if rc != 0:
-                pipeline_status = "fail"
-                failed_step = step
-                failed_code = rc
-                checkpoint_state = {
-                    "signature": sig,
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                    "completed_steps": sorted(completed),
-                    "steps": logs,
-                    "pipeline_status": pipeline_status,
-                    "failed_step": failed_step,
-                    "failed_code": failed_code,
-                }
-                _save_checkpoint(ckpt_path, checkpoint_state)
-                break
-            completed.add(step)
             checkpoint_state = {
-                "signature": sig,
+                "signature_version": 3,
+                "signature": downstream_sig,
+                "build_signature": build_sig,
+                "downstream_signature": downstream_sig,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "completed_steps": sorted(completed),
-                "steps": logs,
-                "pipeline_status": pipeline_status,
+                "steps": tx_steps,
             }
             _save_checkpoint(ckpt_path, checkpoint_state)
 
-        tx_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ')
-        tx_file = tx_dir / f"tx_{ts}.json"
-        tx_payload = {
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-            "project_root": str(project_root.resolve()),
-            "output_html": str(Path(args.output_html).resolve()),
-            "title": args.title,
-            "require_links": args.require_links,
-            "allow_placeholder": args.allow_placeholder,
-            "fail_on_conflict": args.fail_on_conflict,
-            "fail_on_gap": args.fail_on_gap,
-            "resume": args.resume,
-            "pipeline_status": pipeline_status,
-            "failed_step": failed_step,
-            "failed_code": failed_code,
-            "steps": logs,
-        }
-        tx_file.write_text(json.dumps(tx_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        print("TRANSACTION_LOG:", tx_file)
+            pipeline_status = "pass"
+            failed_step = ""
+            failed_code = 0
 
-        tracked_files = [
-            script_dir / "build_full_package.py",
-            script_dir / "strict_gate.py",
-            script_dir / "html_format_check.py",
-            script_dir / "render_from_atomic_json.py",
-            script_dir.parent / "SKILL.md",
-            project_root / "index.json",
-            project_root / "project_state.json",
-            Path(args.output_html),
-        ]
-        snapshot = {
-            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-            "project_root": str(project_root.resolve()),
-            "output_html": str(Path(args.output_html).resolve()),
-            "inputs": {
-                "comments": str(Path(args.comments).resolve()),
-                "manuscript": str(Path(args.manuscript).resolve()),
-                "si": str(Path(args.si).resolve()) if args.si else "",
-            },
-            "files": [],
-        }
-        for p in tracked_files:
-            if p.exists():
-                snapshot["files"].append(
+            for step, cmd in steps:
+                if step in completed and step not in ALWAYS_RUN_STEPS:
+                    print(f"SKIP (resume): {step}")
+                    tx_steps.append(
+                        {
+                            "step": step,
+                            "cmd": cmd,
+                            "duration_sec": 0.0,
+                            "status": "skipped",
+                            "return_code": 0,
+                        }
+                    )
+                    continue
+                rc, dt = run(cmd)
+                status = "pass" if rc == 0 else "fail"
+                tx_steps.append(
                     {
-                        "path": str(p.resolve()),
-                        "sha256": _sha256_file(p),
-                        "size": p.stat().st_size,
+                        "step": step,
+                        "cmd": cmd,
+                        "duration_sec": round(dt, 3),
+                        "status": status,
+                        "return_code": rc,
                     }
                 )
-            else:
-                snapshot["files"].append({"path": str(p.resolve()), "missing": True})
+                if rc != 0:
+                    pipeline_status = "fail"
+                    failed_step = step
+                    failed_code = rc
+                    checkpoint_state = {
+                        "signature_version": 3,
+                        "signature": downstream_sig,
+                        "build_signature": build_sig,
+                        "downstream_signature": downstream_sig,
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                        "completed_steps": sorted(completed),
+                        "steps": tx_steps,
+                        "pipeline_status": pipeline_status,
+                        "failed_step": failed_step,
+                        "failed_code": failed_code,
+                    }
+                    _save_checkpoint(ckpt_path, checkpoint_state)
+                    break
+                completed.add(step)
+                if step == "build":
+                    downstream_sig = _downstream_signature(args, build_sig)
+                checkpoint_state = {
+                    "signature_version": 3,
+                    "signature": downstream_sig,
+                    "build_signature": build_sig,
+                    "downstream_signature": downstream_sig,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "completed_steps": sorted(completed),
+                    "steps": tx_steps,
+                    "pipeline_status": pipeline_status,
+                }
+                _save_checkpoint(ckpt_path, checkpoint_state)
 
-        snapshot_path = project_root / "logs" / "version_snapshot.json"
-        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
-        snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
-        print("VERSION_SNAPSHOT:", snapshot_path)
+            tx_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+            tx_file = tx_dir / f"tx_{ts}.json"
+            tx_payload = {
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "project_root": str(project_root.resolve()),
+                "output_html": str(Path(args.output_html).resolve()),
+                "output_docx": str(Path(args.output_docx).resolve()) if args.output_docx else "",
+                "internal_draft": bool(args.internal_draft),
+                "allow_deferred": bool(args.allow_deferred),
+                "title": args.title,
+                "require_links": args.require_links,
+                "allow_placeholder": args.allow_placeholder,
+                "fail_on_conflict": args.fail_on_conflict,
+                "fail_on_gap": args.fail_on_gap,
+                "resume": args.resume,
+                "build_signature": build_sig,
+                "downstream_signature": downstream_sig,
+                "pipeline_status": pipeline_status,
+                "failed_step": failed_step,
+                "failed_code": failed_code,
+                "steps": tx_steps,
+            }
+            tx_file.write_text(json.dumps(tx_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            print("TRANSACTION_LOG:", tx_file)
+
+            tracked_files = [
+                script_dir / "build_full_package.py",
+                script_dir / "strict_gate.py",
+                script_dir / "html_format_check.py",
+                script_dir / "render_from_atomic_json.py",
+                script_dir.parent / "SKILL.md",
+                project_root / "index.json",
+                project_root / "project_state.json",
+                Path(args.output_html),
+            ]
+            snapshot = {
+                "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                "project_root": str(project_root.resolve()),
+                "output_html": str(Path(args.output_html).resolve()),
+                "inputs": {
+                    "comments": str(Path(args.comments).resolve()),
+                    "manuscript": str(Path(args.manuscript).resolve()),
+                    "si": str(Path(args.si).resolve()) if args.si else "",
+                },
+                "files": [],
+            }
+            for p in tracked_files:
+                if p.exists():
+                    snapshot["files"].append(
+                        {
+                            "path": str(p.resolve()),
+                            "sha256": _sha256_file(p),
+                            "size": p.stat().st_size,
+                        }
+                    )
+                else:
+                    snapshot["files"].append({"path": str(p.resolve()), "missing": True})
+
+            snapshot_path = project_root / "logs" / "version_snapshot.json"
+            snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+            snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+            print("VERSION_SNAPSHOT:", snapshot_path)
+    except OSError as exc:
+        sys.stderr.write(f"PIPELINE_ERROR: write_failed ({exc})\n")
+        return 2
 
     if pipeline_status == "pass":
         print("PIPELINE: PASS")

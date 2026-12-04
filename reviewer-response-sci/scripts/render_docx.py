@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,10 +16,28 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from rebuttal_rules import configure_utf8_stdio, is_no_change_text  # noqa: E402
+from rebuttal_rules import (  # noqa: E402
+    configure_utf8_stdio,
+    has_valid_user_confirmation,
+    is_no_change_text,
+    is_pure_rebuttal_no_change,
+    load_user_confirmations,
+    resolve_cross_ref_target,
+    validate_project_structure,
+)
 
 EMPTY_EMAIL_SHA256 = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 _PLACEHOLDER_MARKERS = ("待ai", "ai_fill_required", "not provided by user", "[todo:")
+_EXPLICIT_AI_PLACEHOLDER_MARKERS = ("待ai", "ai_fill_required", "[pending", "[todo:")
+_EMAIL_TODO_WORD_RE = re.compile(r"\btodo\b", re.IGNORECASE)
+_LEGACY_FALLBACK_EMAIL = (
+    "Dear Editor and Reviewers,\n\n"
+    "Thank you for your constructive comments. We revised the manuscript point by point and addressed each concern below.\n\n"
+    "Sincerely,\nThe Authors"
+)
+INTERNAL_DRAFT_BANNER = (
+    "[INTERNAL DRAFT ONLY, DO NOT SUBMIT: CONTAINS PLACEHOLDERS OR DEFERRED ITEMS]"
+)
 
 
 class RenderInputError(Exception):
@@ -25,7 +45,11 @@ class RenderInputError(Exception):
 
 
 class UndraftedEmailError(Exception):
-    """Raised when units/000_email.json is empty, placeholder, or matches incoming editorial email."""
+    """Raised when units/000_email.json is missing, empty, placeholder, or matches incoming/default email."""
+
+
+class UnreadyContentError(Exception):
+    """Raised when rendered fields still contain placeholders, deferred text, or invalid cross_ref."""
 
 
 def _read_json_dict(path: Path, label: str) -> dict[str, Any]:
@@ -66,7 +90,70 @@ def _is_placeholder_email(text: str) -> bool:
     low = text.strip().lower()
     if not low:
         return True
-    return any(m in low for m in _PLACEHOLDER_MARKERS)
+    if any(m in low for m in _PLACEHOLDER_MARKERS):
+        return True
+    if _EMAIL_TODO_WORD_RE.search(text):
+        return True
+    if _simplify_ws_sha256(text) == _simplify_ws_sha256(_LEGACY_FALLBACK_EMAIL):
+        return True
+    return False
+
+
+def _is_explicit_ai_placeholder(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    s = value.strip()
+    low = s.lower()
+    if any(m in low for m in _EXPLICIT_AI_PLACEHOLDER_MARKERS):
+        return True
+    if s.startswith("【待"):
+        return True
+    return False
+
+
+def _contains_not_provided(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    return "not provided by user" in value.strip().lower()
+
+
+def _is_default_skeleton_evidence_table(cols: object, rows: object) -> bool:
+    if not isinstance(cols, list) or not isinstance(rows, list):
+        return False
+    norm_cols = [str(c).strip() for c in cols]
+    if norm_cols != ["Item", "Before", "After", "Evidence"]:
+        return False
+    if len(rows) != 1 or not isinstance(rows[0], list):
+        return False
+    norm_row = [str(cell).strip() for cell in rows[0]]
+    return norm_row == [
+        "Key correction",
+        "Not provided by user",
+        "Not provided by user",
+        "Not provided by user",
+    ]
+
+
+def _check_rendered_field(
+    label: str,
+    value: object,
+    *,
+    allow_empty: bool = False,
+    allow_ai_placeholder: bool = False,
+    allow_deferred_npu: bool = False,
+) -> None:
+    text = value.strip() if isinstance(value, str) else ""
+    if not text:
+        if not allow_empty and not allow_ai_placeholder:
+            raise UnreadyContentError(f"Unready content in {label}: empty text")
+        return
+    if _is_explicit_ai_placeholder(text) and not allow_ai_placeholder:
+        raise UnreadyContentError(f"Unready content in {label}: explicit AI placeholder detected")
+    if _contains_not_provided(text) and not allow_deferred_npu:
+        raise UnreadyContentError(
+            f"Unready content in {label}: contains 'Not provided by user' "
+            f"(not allowed in formal export or missing valid deferred ledger confirmation)"
+        )
 
 
 def _resolve_incoming_email_sha256(state: dict[str, Any]) -> str | None:
@@ -147,32 +234,215 @@ def build_response_docx(
     *,
     internal_draft: bool = False,
     allow_undrafted_email: bool = False,
+    allow_placeholder: bool = False,
+    allow_deferred: bool = False,
 ) -> Path:
-    if not project_root.exists() or not project_root.is_dir():
-        raise RenderInputError(f"Project root does not exist or is not a directory: {project_root}")
-
-    units_dir = project_root / "units"
-    if not units_dir.exists() or not units_dir.is_dir():
-        raise RenderInputError(f"Missing units directory: {units_dir}")
+    if (allow_placeholder or allow_deferred) and not internal_draft:
+        raise RenderInputError(
+            "--allow-placeholder and --allow-deferred require --internal-draft"
+        )
 
     if output_docx.exists() and output_docx.is_dir():
         raise RenderInputError(f"Output docx path is an existing directory: {output_docx}")
 
-    state_p = project_root / "project_state.json"
-    state_data = _read_json_dict(state_p, "project_state.json") if state_p.exists() else {}
+    struct, struct_err = validate_project_structure(
+        project_root,
+        require_email=False,
+        require_project_state=True,
+        allow_missing_email_count_delta=True,
+    )
+    if struct_err is not None or struct is None:
+        raise RenderInputError(struct_err or "Invalid project structure")
 
-    index_p = project_root / "index.json"
-    index_data = _read_json_dict(index_p, "index.json") if index_p.exists() else {}
+    ledger, ledger_err = load_user_confirmations(project_root)
+    if ledger_err is not None:
+        raise RenderInputError(ledger_err)
 
-    units = _load_units_strict(units_dir)
-    unit_map = {u.get("unit_id", ""): u for u in units}
+    state_data = struct["state"] or {}
+    index_data = struct["index"]
+    units = struct["units"]
+    unit_map = struct["unit_map"]
+    email_unit = struct["email_unit"]
+    comment_units = struct["comment_units"]
 
-    email_unit = unit_map.get("u-000-email")
-    if email_unit is None:
-        email_unit = next((u for u in units if u.get("section") == "email"), None)
-
-    if email_unit is not None and not allow_undrafted_email:
+    if not allow_undrafted_email:
+        if email_unit is None:
+            raise UndraftedEmailError(
+                "Missing required email unit units/000_email.json. "
+                "Create and author 000_email.json, or pass --allow-undrafted-email."
+            )
         _validate_email_unit(email_unit, state_data)
+
+    # Pre-render full-field content validation (exit 1, zero disk writes on failure).
+    _check_rendered_field(
+        "document title",
+        title,
+        allow_empty=False,
+        allow_ai_placeholder=allow_placeholder,
+        allow_deferred_npu=False,
+    )
+
+    valid_unit_ids = {
+        str(u.get("unit_id", "")).strip()
+        for u in comment_units
+        if isinstance(u.get("unit_id"), str) and u.get("unit_id").strip()
+    }
+    deferred_unit_ids: set[str] = set()
+
+    toc_obj = index_data.get("toc")
+    reviewers = toc_obj.get("reviewers", []) if isinstance(toc_obj, dict) else []
+
+    for rev_idx, rev_node in enumerate(reviewers):
+        if not isinstance(rev_node, dict):
+            continue
+        rev_label = str(rev_node.get("label", f"Reviewer #{rev_idx + 1}"))
+        _check_rendered_field(
+            f"reviewer label ({rev_label})",
+            rev_label,
+            allow_empty=False,
+            allow_ai_placeholder=allow_placeholder,
+            allow_deferred_npu=False,
+        )
+        for sec_node in rev_node.get("sections", []) if isinstance(rev_node.get("sections"), list) else []:
+            if not isinstance(sec_node, dict):
+                continue
+            sec_label = str(sec_node.get("label", ""))
+            if sec_label:
+                _check_rendered_field(
+                    f"section label ({sec_label})",
+                    sec_label,
+                    allow_empty=True,
+                    allow_ai_placeholder=allow_placeholder,
+                    allow_deferred_npu=False,
+                )
+            for item in sec_node.get("items", []) if isinstance(sec_node.get("items"), list) else []:
+                if not isinstance(item, dict):
+                    continue
+                uid = str(item.get("unit_id", ""))
+                unit = unit_map.get(uid)
+                if not unit or unit.get("section") == "email":
+                    continue
+                content = unit.get("content")
+                if not isinstance(content, dict):
+                    raise UnreadyContentError(f"Unit {uid} content must be object")
+
+                _, xref_status = resolve_cross_ref_target(
+                    unit,
+                    comment_units,
+                    valid_unit_ids=valid_unit_ids,
+                    require_atomic_location=False,
+                    require_modification_landing=False,
+                    ledger=ledger,
+                )
+                if xref_status not in {"empty", "ok"}:
+                    raise UnreadyContentError(f"Unit {uid} has invalid cross_ref ({xref_status})")
+                valid_xref = xref_status == "ok"
+
+                confirmed_deferred = has_valid_user_confirmation(unit, "deferred", ledger=ledger)
+                if confirmed_deferred:
+                    deferred_unit_ids.add(uid)
+                unit_allow_deferred_npu = bool(allow_deferred and confirmed_deferred)
+
+                _check_rendered_field(
+                    f"{uid}.comment_number",
+                    str(unit.get("comment_number", "")),
+                    allow_empty=True,
+                    allow_ai_placeholder=allow_placeholder,
+                    allow_deferred_npu=False,
+                )
+                _check_rendered_field(
+                    f"{uid}.title",
+                    str(unit.get("title", "")),
+                    allow_empty=False,
+                    allow_ai_placeholder=allow_placeholder,
+                    allow_deferred_npu=False,
+                )
+                if internal_draft:
+                    _check_rendered_field(
+                        f"{uid}.content.strategy",
+                        content.get("strategy", ""),
+                        allow_empty=True,
+                        allow_ai_placeholder=allow_placeholder,
+                        allow_deferred_npu=False,
+                    )
+                _check_rendered_field(
+                    f"{uid}.content.reviewer_comment_en",
+                    content.get("reviewer_comment_en", ""),
+                    allow_empty=False,
+                    allow_ai_placeholder=allow_placeholder,
+                    allow_deferred_npu=False,
+                )
+                _check_rendered_field(
+                    f"{uid}.content.response_en",
+                    content.get("response_en", ""),
+                    allow_empty=False,
+                    allow_ai_placeholder=allow_placeholder,
+                    allow_deferred_npu=unit_allow_deferred_npu,
+                )
+
+                raw_rev_en = content.get("revised_excerpt_en", "")
+                revised_en = raw_rev_en.strip() if isinstance(raw_rev_en, str) else ""
+                pure_rebuttal_nc = is_pure_rebuttal_no_change(content)
+                rev_is_nc = is_no_change_text(revised_en)
+
+                if valid_xref or pure_rebuttal_nc:
+                    _check_rendered_field(
+                        f"{uid}.content.revised_excerpt_en",
+                        revised_en,
+                        allow_empty=True,
+                        allow_ai_placeholder=allow_placeholder,
+                        allow_deferred_npu=unit_allow_deferred_npu,
+                    )
+                else:
+                    if rev_is_nc:
+                        raise UnreadyContentError(
+                            f"Unit {uid} revised_excerpt_en is no-change without rebuttal strategy or valid cross_ref"
+                        )
+                    _check_rendered_field(
+                        f"{uid}.content.revised_excerpt_en",
+                        revised_en,
+                        allow_empty=False,
+                        allow_ai_placeholder=allow_placeholder,
+                        allow_deferred_npu=unit_allow_deferred_npu,
+                    )
+
+                loc = content.get("atomic_location", {})
+                if isinstance(loc, dict):
+                    raw_heading = loc.get("manuscript_heading_context", "")
+                    if isinstance(raw_heading, str) and raw_heading.strip():
+                        _check_rendered_field(
+                            f"{uid}.content.atomic_location.manuscript_heading_context",
+                            raw_heading,
+                            allow_empty=True,
+                            allow_ai_placeholder=allow_placeholder,
+                            allow_deferred_npu=False,
+                        )
+
+                ev = content.get("evidence", {})
+                ev_table = ev.get("table", {}) if isinstance(ev, dict) else {}
+                cols = ev_table.get("columns", []) if isinstance(ev_table, dict) else []
+                rows = ev_table.get("rows", []) if isinstance(ev_table, dict) else []
+                if isinstance(cols, list) and isinstance(rows, list) and cols and rows:
+                    if not _is_default_skeleton_evidence_table(cols, rows):
+                        for ci, col_name in enumerate(cols):
+                            _check_rendered_field(
+                                f"{uid}.content.evidence.table.columns[{ci}]",
+                                str(col_name),
+                                allow_empty=True,
+                                allow_ai_placeholder=allow_placeholder,
+                                allow_deferred_npu=unit_allow_deferred_npu,
+                            )
+                        for ri, row_data in enumerate(rows):
+                            if not isinstance(row_data, list):
+                                continue
+                            for ci, val in enumerate(row_data[: len(cols)]):
+                                _check_rendered_field(
+                                    f"{uid}.content.evidence.table.rows[{ri}][{ci}]",
+                                    str(val),
+                                    allow_empty=True,
+                                    allow_ai_placeholder=allow_placeholder,
+                                    allow_deferred_npu=unit_allow_deferred_npu,
+                                )
 
     Document, WD_TABLE_ALIGNMENT, WD_ALIGN_PARAGRAPH, parse_xml, nsdecls, Inches, Pt, RGBColor = _import_docx()
 
@@ -263,6 +533,16 @@ def build_response_docx(
     run_title.font.size = Pt(22)
     run_title.bold = True
     run_title.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
+
+    if allow_placeholder or allow_deferred:
+        _add_callout_box(
+            doc,
+            INTERNAL_DRAFT_BANNER,
+            box_title="INTERNAL DRAFT NOTICE",
+            bg_hex="FEF2F2",
+            border_hex="DC2626",
+            italic=False,
+        )
 
     # Email / Overview section if present
     if email_unit:
@@ -372,6 +652,13 @@ def build_response_docx(
                     else:
                         r_strat.font.color.rgb = RGBColor(0x16, 0xA3, 0x4A)
 
+                if allow_deferred and uid in deferred_unit_ids:
+                    r_def = h_c.add_run("  [INTERNAL DRAFT: DEFERRED]")
+                    r_def.font.name = "Arial"
+                    r_def.font.size = Pt(9.5)
+                    r_def.bold = True
+                    r_def.font.color.rgb = RGBColor(0xDC, 0x26, 0x26)
+
                 # 1. Reviewer Comment Box
                 raw_c_en = content.get("reviewer_comment_en", "")
                 c_en = raw_c_en.strip() if isinstance(raw_c_en, str) else ""
@@ -438,12 +725,18 @@ def build_response_docx(
                     r_nc_text.italic = True
                     r_nc_text.font.color.rgb = RGBColor(0x6B, 0x72, 0x80)
 
-                # 4. Evidence Table/Text if present
+                # 4. Evidence Table/Text if present (skip default unfilled skeleton table)
                 ev = content.get("evidence", {})
                 ev_table = ev.get("table", {}) if isinstance(ev, dict) else {}
                 cols = ev_table.get("columns", []) if isinstance(ev_table, dict) else []
                 rows = ev_table.get("rows", []) if isinstance(ev_table, dict) else []
-                if isinstance(cols, list) and isinstance(rows, list) and cols and rows:
+                if (
+                    isinstance(cols, list)
+                    and isinstance(rows, list)
+                    and cols
+                    and rows
+                    and not _is_default_skeleton_evidence_table(cols, rows)
+                ):
                     p_ev = doc.add_paragraph()
                     p_ev.paragraph_format.space_before = Pt(4)
                     p_ev.paragraph_format.space_after = Pt(2)
@@ -480,10 +773,17 @@ def build_response_docx(
                 p_sep.paragraph_format.space_before = Pt(4)
                 p_sep.paragraph_format.space_after = Pt(8)
 
+    tmp_docx = output_docx.parent / f".{output_docx.name}.{os.getpid()}.tmp"
     try:
         output_docx.parent.mkdir(parents=True, exist_ok=True)
-        doc.save(str(output_docx))
+        doc.save(str(tmp_docx))
+        os.replace(tmp_docx, output_docx)
     except OSError as exc:
+        try:
+            if tmp_docx.exists():
+                tmp_docx.unlink()
+        except OSError:
+            pass
         raise RenderInputError(f"Failed to write output docx '{output_docx}': {exc}") from exc
 
     return output_docx
@@ -502,12 +802,22 @@ def main() -> int:
     parser.add_argument(
         "--internal-draft",
         action="store_true",
-        help="Show internal strategy tags (e.g. [Push back]) in Comment headings for internal review",
+        help="Show internal strategy tags in Comment headings for internal review",
     )
     parser.add_argument(
         "--allow-undrafted-email",
         action="store_true",
-        help="Skip unoverwritten 000_email.json check for internal draft preview",
+        help="Skip missing or unoverwritten 000_email.json check for internal draft preview",
+    )
+    parser.add_argument(
+        "--allow-placeholder",
+        action="store_true",
+        help="Allow explicit AI placeholders in internal draft export (requires --internal-draft)",
+    )
+    parser.add_argument(
+        "--allow-deferred",
+        action="store_true",
+        help="Allow ledger-confirmed deferred units in internal draft export (requires --internal-draft)",
     )
     args = parser.parse_args()
 
@@ -521,8 +831,10 @@ def main() -> int:
             title=args.title,
             internal_draft=args.internal_draft,
             allow_undrafted_email=args.allow_undrafted_email,
+            allow_placeholder=args.allow_placeholder,
+            allow_deferred=args.allow_deferred,
         )
-    except UndraftedEmailError as exc:
+    except (UndraftedEmailError, UnreadyContentError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     except RenderInputError as exc:
