@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from docx import Document
+from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -134,6 +136,165 @@ def read_docx_paragraphs(path: Path | bytes) -> list[dict[str, Any]]:
             style_name = ""
         rows.append({"paragraph_index": i, "text": simplify_ws(t), "style_name": style_name})
     return rows
+
+
+_W_P = qn("w:p")
+_W_TBL = qn("w:tbl")
+_W_TR = qn("w:tr")
+_W_TRPR = qn("w:trPr")
+_W_GRIDBEFORE = qn("w:gridBefore")
+_W_TC = qn("w:tc")
+_W_TCPR = qn("w:tcPr")
+_W_GRIDSPAN = qn("w:gridSpan")
+_W_VAL = qn("w:val")
+_W_T = qn("w:t")
+_W_BR = qn("w:br")
+_W_CR = qn("w:cr")
+_W_TAB = qn("w:tab")
+_W_NOBREAKHYPHEN = qn("w:noBreakHyphen")
+
+
+def _read_xml_int_val(parent_elm: Any, child_tag: str, *, default: int, min_value: int) -> int:
+    if parent_elm is None:
+        return default
+    child = parent_elm.find(child_tag)
+    if child is None:
+        return default
+    raw = child.get(_W_VAL)
+    if raw is None:
+        return default
+    try:
+        val = int(str(raw).strip())
+    except (ValueError, TypeError):
+        return default
+    return val if val >= min_value else default
+
+
+def _extract_paragraph_xml_text(p_elm: Any) -> str:
+    parts: list[str] = []
+    for node in p_elm.iter():
+        tag = node.tag
+        if tag == _W_T:
+            if node.text:
+                parts.append(node.text)
+        elif tag in (_W_BR, _W_CR):
+            parts.append("\n")
+        elif tag == _W_TAB:
+            parts.append("\t")
+        elif tag == _W_NOBREAKHYPHEN:
+            parts.append("-")
+    return "".join(parts)
+
+
+def _parse_docx_table_xml(tbl_elm: Any) -> list[list[dict[str, Any]]]:
+    table_rows: list[list[dict[str, Any]]] = []
+    for tr_elm in tbl_elm.findall(_W_TR):
+        col_cursor = _read_xml_int_val(tr_elm.find(_W_TRPR), _W_GRIDBEFORE, default=0, min_value=0)
+        row_cells: list[dict[str, Any]] = []
+        for tc_elm in tr_elm.findall(_W_TC):
+            col_span = _read_xml_int_val(tc_elm.find(_W_TCPR), _W_GRIDSPAN, default=1, min_value=1)
+            lines: list[str] = []
+            for p_elm in tc_elm.findall(_W_P):
+                raw_p = _extract_paragraph_xml_text(p_elm)
+                for seg in raw_p.split("\n"):
+                    cleaned = simplify_ws(seg)
+                    if cleaned:
+                        lines.append(cleaned)
+            all_parts = [
+                txt for txt in (_extract_paragraph_xml_text(p_elm) for p_elm in tc_elm.iter(_W_P))
+                if txt
+            ]
+            row_cells.append(
+                {
+                    "col_start": col_cursor,
+                    "col_span": col_span,
+                    "lines": lines,
+                    "all_text": "\n".join(all_parts),
+                }
+            )
+            col_cursor += col_span
+        table_rows.append(row_cells)
+    return table_rows
+
+
+def extract_docx_tables_by_unit_in_memory(
+    docx_path: Path | bytes,
+    prefix: str,
+    units: list[dict[str, Any]] | None = None,
+) -> dict[str, list[list[list[dict[str, Any]]]]]:
+    """Extract top-level DOCX tables in memory and assign each table to a unit_id."""
+    if units is None:
+        units = atomize_docx_units_in_memory(docx_path, prefix)
+    if not units:
+        return {}
+
+    doc = docx_from_bytes(docx_path) if isinstance(docx_path, (bytes, bytearray)) else Document(str(docx_path))
+    body = doc.element.body
+    if body is None or body.find(_W_TBL) is None:
+        return {}
+
+    p_idx = 0
+    last_nonempty_p: int | None = None
+    pending_tables: list[dict[str, Any]] = []
+    body_tables: list[dict[str, Any]] = []
+
+    for child in body:
+        tag = child.tag
+        if tag == _W_P:
+            if Paragraph(child, doc).text.strip():
+                if pending_tables:
+                    for tbl_rec in pending_tables:
+                        tbl_rec["next_p"] = p_idx
+                    pending_tables.clear()
+                last_nonempty_p = p_idx
+            p_idx += 1
+        elif tag == _W_TBL:
+            rec = {"elm": child, "prev_p": last_nonempty_p, "next_p": None}
+            body_tables.append(rec)
+            pending_tables.append(rec)
+
+    if not body_tables:
+        return {}
+
+    para_to_last: dict[int, str] = {}
+    para_to_first: dict[int, str] = {}
+    for u in units:
+        uid = str(u.get("unit_id") or "").strip()
+        if not uid:
+            continue
+        raw_indices = u.get("source_paragraph_indices")
+        if not isinstance(raw_indices, list):
+            continue
+        for pi in raw_indices:
+            if isinstance(pi, int) and not isinstance(pi, bool):
+                para_to_last[pi] = uid
+                para_to_first.setdefault(pi, uid)
+
+    first_uid = str(units[0].get("unit_id") or "").strip()
+    by_unit: dict[str, list[list[list[dict[str, Any]]]]] = {}
+    for rec in body_tables:
+        prev_p = rec["prev_p"]
+        next_p = rec["next_p"]
+        target_uid: str | None = None
+
+        if prev_p is not None and prev_p in para_to_last:
+            target_uid = para_to_last[prev_p]
+        if target_uid is None and next_p is not None:
+            min_p = min((pi for pi in para_to_first if pi >= next_p), default=None)
+            if min_p is not None:
+                target_uid = para_to_first[min_p]
+        if target_uid is None and prev_p is not None:
+            max_p = max((pi for pi in para_to_last if pi < prev_p), default=None)
+            if max_p is not None:
+                target_uid = para_to_last[max_p]
+        if target_uid is None:
+            target_uid = first_uid
+
+        if not target_uid:
+            continue
+        by_unit.setdefault(target_uid, []).append(_parse_docx_table_xml(rec["elm"]))
+
+    return by_unit
 
 
 # Editor comment block headers (English + Chinese). Editor sits as a top-level
