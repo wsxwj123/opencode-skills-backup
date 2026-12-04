@@ -756,7 +756,7 @@ def cmd_aggregate_edit_plan(args) -> int:
             and (not revised.strip() or normalize_text(revised) == "not provided by user")
         ):
             exc_info = get_valid_unit_exceptions(unit, ledger=ledger).get("deferred", {})
-            reason_txt = str(exc_info.get("reason", "")).strip()
+            reason_txt = str(exc_info.get("reason", "")).strip().replace("|", r"\|")
             replacement = f"Not provided by user [DEFERRED, 用户已确认待补, 理由: {reason_txt}]"
         # 4. Unfilled placeholder -> still PENDING
         elif _is_placeholder(revised, allow_not_provided=False):

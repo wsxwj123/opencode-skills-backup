@@ -107,7 +107,7 @@ RISK_PATTERNS = {
     # Scare-quote ban: ordinary phrases wrapped in quotation marks to imply novelty/irony.
     # Excludes first-use term definitions with adjacent prefix and verified reviewer verbatim quotes.
     "ai_scare_quote": [
-        r'(?<!termed\s)(?<!called\s)(?<!so-called\s)(?<!defined as\s)"(?![\d])[A-Za-z][^"]{1,30}"(?!\s+(?:et al\.|(?-i:[A-Z])))',
+        r'(?<!termed\s)(?<!called\s)(?<!so-called\s)(?<!defined as\s)(?<!称为)(?<!所谓)(?<!定义为)"(?![\d])[A-Za-z\u4e00-\u9fff][^"]{1,30}"(?!\s+(?:et al\.|(?-i:[A-Z])))',
         r'(?<!termed\s)(?<!called\s)(?<!so-called\s)(?<!defined as\s)(?<!称为)(?<!所谓)(?<!定义为)\u201c(?![\d])[A-Za-z\u4e00-\u9fff][^\u201c\u201d]{0,30}\u201d',
     ],
     # Explanatory-colon ban: decorative inline explanation colon (EN ASCII ':' and ZH fullwidth '：').
@@ -387,7 +387,9 @@ def _is_reviewer_quote_context(
 
     suffix_raw = text[match.end() : min(len(text), match.end() + 120)]
     suffix_safe = _ABBREV_DOT_RE.sub(r"\1<DOT>", suffix_raw)
-    same_sent_suffix = re.split(r"[.!?。！？；\n]", suffix_safe, maxsplit=1)[0].replace("<DOT>", ".")
+    same_sent_suffix = re.split(
+        r"(?<=[.!?])\s+|(?<=[。！？；])\s*|\n", suffix_safe, maxsplit=1
+    )[0].replace("<DOT>", ".")
 
     same_sent = same_sent_prefix + " " + same_sent_suffix
     has_attribution = (
