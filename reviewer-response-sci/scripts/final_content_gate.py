@@ -14,17 +14,17 @@ if _SCRIPT_DIR not in sys.path:
 
 from rebuttal_rules import (  # noqa: E402
     configure_utf8_stdio,
-    has_valid_cross_ref,
+    has_valid_user_confirmation,
     is_no_change_text,
     is_pure_rebuttal_no_change,
     is_rebuttal_strategy,
-    is_user_confirmed_deferred,
+    load_user_confirmations,
+    resolve_cross_ref_target,
 )
 
 
-_DEFERRED_HINT = (
-    " (contains 'Not provided by user'; "
-    "set status.user_confirmed_deferred=true only after explicit user confirmation)"
+_DEFERRED_NOTICE = (
+    " (contains 'Not provided by user'; requires explicit user verification and interactive ledger record)"
 )
 
 
@@ -38,9 +38,9 @@ def _contains_not_provided(v: object) -> bool:
     return "not provided by user" in _norm(v)
 
 
-def _deferred_hint(v: object, *, confirmed_deferred: bool) -> str:
+def _deferred_notice(v: object, *, confirmed_deferred: bool) -> str:
     if not confirmed_deferred and _contains_not_provided(v):
-        return _DEFERRED_HINT
+        return _DEFERRED_NOTICE
     return ""
 
 
@@ -70,7 +70,12 @@ def _load_units_strict(units_dir: Path, failures: list[str]) -> list[tuple[Path,
     still skipped with a stderr warning for shared-root compatibility.
     """
     loaded: list[tuple[Path, dict]] = []
-    for p in sorted(units_dir.glob("*.json")):
+    try:
+        files = sorted(units_dir.glob("*.json"))
+    except OSError as exc:
+        failures.append(f"units/: unreadable directory ({exc})")
+        return loaded
+    for p in files:
         try:
             raw = p.read_text(encoding="utf-8")
             data = json.loads(raw)
@@ -109,6 +114,9 @@ def main() -> int:
         return 1
 
     failures: list[str] = []
+    ledger, ledger_err = load_user_confirmations(root)
+    if ledger_err is not None:
+        failures.append(ledger_err)
     units = _load_units_strict(units_dir, failures)
     comment_entries = [(p, u) for p, u in units if u.get("section") != "email"]
     comment_units = [u for _, u in comment_entries]
@@ -127,13 +135,19 @@ def main() -> int:
             failures.append(f"{uid}: invalid/missing content (must be object)")
             continue
 
-        valid_xref = has_valid_cross_ref(
+        _, xref_status = resolve_cross_ref_target(
             unit,
-            valid_unit_ids,
-            units=comment_units,
+            comment_units,
+            valid_unit_ids=valid_unit_ids,
             self_aliases={p.stem},
+            require_atomic_location=False,
+            require_modification_landing=False,
+            ledger=ledger,
         )
-        confirmed_deferred = is_user_confirmed_deferred(unit)
+        valid_xref = xref_status == "ok"
+        if xref_status not in {"empty", "ok"}:
+            failures.append(f"{uid}: invalid cross_ref ({xref_status})")
+        confirmed_deferred = has_valid_user_confirmation(unit, "deferred", ledger=ledger)
 
         core_scalar = [
             "reviewer_comment_zh",
@@ -144,7 +158,7 @@ def main() -> int:
         for k in core_scalar:
             val = content.get(k)
             if _is_placeholder(val, allow_not_provided=confirmed_deferred):
-                hint = _deferred_hint(val, confirmed_deferred=confirmed_deferred)
+                hint = _deferred_notice(val, confirmed_deferred=confirmed_deferred)
                 failures.append(f"{uid}: placeholder in content.{k}{hint}")
 
         strategy = content.get("strategy")
@@ -162,10 +176,10 @@ def main() -> int:
                 failures.append(f"{uid}: placeholder in content.revised_excerpt_zh")
         else:
             if not en_nc and _is_placeholder(en_val, allow_not_provided=confirmed_deferred):
-                hint = _deferred_hint(en_val, confirmed_deferred=confirmed_deferred)
+                hint = _deferred_notice(en_val, confirmed_deferred=confirmed_deferred)
                 failures.append(f"{uid}: placeholder in content.revised_excerpt_en{hint}")
             if not zh_nc and _is_placeholder(zh_val, allow_not_provided=confirmed_deferred):
-                hint = _deferred_hint(zh_val, confirmed_deferred=confirmed_deferred)
+                hint = _deferred_notice(zh_val, confirmed_deferred=confirmed_deferred)
                 failures.append(f"{uid}: placeholder in content.revised_excerpt_zh{hint}")
 
             if en_nc != zh_nc:
@@ -184,7 +198,7 @@ def main() -> int:
                 continue
             if any(_is_placeholder(x, allow_not_provided=confirmed_deferred) for x in arr):
                 has_np = any(_contains_not_provided(x) for x in arr)
-                hint = _DEFERRED_HINT if (not confirmed_deferred and has_np) else ""
+                hint = _DEFERRED_NOTICE if (not confirmed_deferred and has_np) else ""
                 failures.append(f"{uid}: placeholder in content.{k}{hint}")
 
         actions = content.get("modification_actions")
@@ -200,7 +214,7 @@ def main() -> int:
                     continue
                 reason = act.get("reason", "")
                 if _is_placeholder(reason, allow_not_provided=confirmed_deferred):
-                    hint = _deferred_hint(reason, confirmed_deferred=confirmed_deferred)
+                    hint = _deferred_notice(reason, confirmed_deferred=confirmed_deferred)
                     failures.append(f"{uid}: placeholder in content.modification_actions[{i}].reason{hint}")
 
     if failures:

@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import sys
 import tempfile
@@ -15,6 +16,16 @@ from pathlib import Path
 from typing import Any
 
 from docx import Document
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from rebuttal_rules import (  # noqa: E402
+    configure_utf8_stdio,
+    get_valid_unit_exceptions,
+    load_user_confirmations,
+)
 
 
 @dataclass
@@ -169,16 +180,27 @@ def compute_incoming_email_sha256(incoming_text: str) -> str:
     return "sha256:" + sha256_hex(normalized.encode("utf-8"))
 
 
+_LEGACY_FALLBACK_EMAIL = (
+    "Dear Editor and Reviewers,\n\n"
+    "Thank you for your constructive comments. We revised the manuscript point by point and addressed each concern below.\n\n"
+    "Sincerely,\nThe Authors"
+)
+
+
+def extract_semantic_email(text: str) -> str:
+    """Extract semantic email text using legacy 2.29.1 rules with BOM/CRLF normalization."""
+    cleaned = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    m = re.search(r"Response Letter\n(.*?)\n\nReviewers' comments:", cleaned, re.S)
+    if m:
+        return m.group(1).strip()
+    return _LEGACY_FALLBACK_EMAIL
+
+
 def extract_email(text: str) -> str:
     incoming = extract_incoming_email(text)
     if incoming:
         return incoming
-    return (
-        "[TODO: replace with authored cover letter]\n\n"
-        "Dear Editor and Reviewers,\n\n"
-        "Thank you for your constructive comments. We revised the manuscript point by point and addressed each concern below.\n\n"
-        "Sincerely,\nThe Authors"
-    )
+    return "[TODO: replace with authored cover letter]\n\n" + _LEGACY_FALLBACK_EMAIL
 
 
 def normalize_block_label(raw: str) -> str:
@@ -1113,6 +1135,8 @@ def _is_authored_email_unit(payload: Any, incoming_email_sha: str) -> bool:
         return False
     if compute_incoming_email_sha256(resp_en) == incoming_email_sha:
         return False
+    if compute_incoming_email_sha256(resp_en) == compute_incoming_email_sha256(_LEGACY_FALLBACK_EMAIL):
+        return False
     return True
 
 
@@ -1150,7 +1174,13 @@ def build_index(units: list[dict[str, Any]]) -> dict[str, Any]:
     return {"toc": {"root": "审稿回复目录", "reviewers": reviewers}}
 
 
-def render_html(project_title: str, index_data: dict[str, Any], units: list[dict[str, Any]]) -> str:
+def render_html(
+    project_title: str,
+    index_data: dict[str, Any],
+    units: list[dict[str, Any]],
+    *,
+    user_exceptions: dict[str, dict[str, dict[str, Any]]] | None = None,
+) -> str:
     unit_by_id = {u["unit_id"]: u for u in units}
 
     def _pick_focus_paragraph(original_text: str, anchor_sentence: str) -> str:
@@ -1293,9 +1323,32 @@ def render_html(project_title: str, index_data: dict[str, Any], units: list[dict
                     else ""
                 )
 
+                exc_map = (user_exceptions or {}).get(uid) if isinstance(user_exceptions, dict) else None
+                exc_banner_parts: list[str] = []
+                if isinstance(exc_map, dict):
+                    for kind_key, label_zh in (
+                        ("deferred", "DEFERRED 待补"),
+                        ("manual", "MANUAL 手改"),
+                        ("user_stat", "USER_STAT 人工统计"),
+                    ):
+                        rec = exc_map.get(kind_key)
+                        if isinstance(rec, dict):
+                            r_reason = str(rec.get("reason", "")).strip()
+                            r_time = str(rec.get("confirmed_at", "")).strip()
+                            exc_banner_parts.append(
+                                f'<div class="exception-banner">'
+                                f'<strong>用户确认状态（{escape(label_zh)}）</strong>'
+                                f'<ul>'
+                                f'<li>例外类型 {escape(kind_key)}</li>'
+                                f'<li>登记理由 {escape(r_reason)}</li>'
+                                f'<li>登记时间 {escape(r_time)}</li>'
+                                f'</ul></div>'
+                            )
+                exc_banner_html = "\n".join(exc_banner_parts) + ("\n" if exc_banner_parts else "")
+
                 pages.append(
                     f'''<section id="page-{escape(uid)}" class="page"><h2>{escape(unit['title'])}</h2>
-{strategy_html}<div class="card"><h3>1) 审稿意见与中文理解</h3>
+{exc_banner_html}{strategy_html}<div class="card"><h3>1) 审稿意见与中文理解</h3>
 <div class="stack-box"><h4>原始审稿意见（English）</h4><p>{escape(unit['content']['reviewer_comment_en'])}</p></div>
 <div class="stack-box"><h4>审稿意见中文翻译（直译）</h4><p>{escape(comment_zh)}</p></div>
 <div class="stack-box"><h4>审稿意见中文理解</h4><p>{escape(intent_zh)}</p></div>
@@ -1404,6 +1457,8 @@ h2{{color:var(--accent);margin:0 0 10px;font-size:1.4rem}}h3{{margin:0 0 10px;co
 .mark-add{{font-weight:700;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:2px;background:#fff3c4;padding:0 2px;border-radius:3px}}
 .tag{{display:inline-block;padding:2px 8px;border-radius:999px;color:#fff;font-size:.8rem;font-weight:600;margin-right:6px}}.core{{background:#8f1f18}}.support{{background:#8a5b2b}}
 .img-placeholder{{border:1px dashed #c5a171;background:#fff7ed;border-radius:10px;padding:10px 12px;color:#7a4b1b;margin:8px 0}}
+.exception-banner{{border:2px solid #b45309;background:#fffbeb;border-radius:10px;padding:10px 14px;color:#78350f;margin:0 0 12px}}
+.exception-banner ul{{margin:6px 0 0;padding-left:18px}}
 figure{{margin:8px 0;border:1px dashed var(--line);padding:10px;border-radius:10px;background:#fafcff}}img{{max-width:100%;height:auto;min-height:80px;background:#fff;border:1px solid var(--line);border-radius:7px}}
 .table-wrap{{overflow-x:auto}}table{{width:100%;border-collapse:collapse}}th,td{{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}}th{{background:#edf4ff}}
 @media (max-width:980px){{.layout{{grid-template-columns:1fr}}.resizer{{display:none}}.sidebar{{position:relative;height:auto;border-right:none;border-bottom:1px solid var(--line)}}}}
@@ -1552,7 +1607,7 @@ def _configure_utf8_stdio() -> None:
 
 
 def main() -> int:
-    _configure_utf8_stdio()
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Build full reviewer package: atomic json + hierarchical html")
     parser.add_argument("--comments", required=True)
     parser.add_argument("--manuscript", required=True)
@@ -1618,7 +1673,7 @@ def main() -> int:
         incoming_email_sha = compute_incoming_email_sha256(incoming_email_raw)
         email_text = extract_email(comments_text)
         rows = collect_comment_pairs(comments_text)
-        new_comments_semantic = comments_semantic_sha256(rows, email_text)
+        new_comments_semantic = comments_semantic_sha256(rows, extract_semantic_email(comments_text))
         new_manuscript_semantic = docx_semantic_sha256(input_bytes["manuscript"])
         new_si_semantic = (docx_semantic_sha256(input_bytes["si"])
                            if input_bytes["si"] is not None else ABSENT_SENTINEL)
@@ -1698,117 +1753,150 @@ def main() -> int:
         "si_docx": str(Path(args.si).resolve()) if args.si else "",
     }
 
-    # ---- 发布（此后才允许写项目目录）----
-    manuscript_units_dir.mkdir(parents=True, exist_ok=True)
-    for u in manuscript_units:
-        write_json(project_root / unit_json_relpath(u["unit_id"], "m"), u)
-    if args.si:
-        si_units_dir.mkdir(parents=True, exist_ok=True)
-        for u in si_units:
-            write_json(project_root / unit_json_relpath(u["unit_id"], "s"), u)
+    # ---- 写前确认账本校验（损坏时零写入返回 2）----
+    ledger, ledger_err = load_user_confirmations(project_root)
+    if ledger_err is not None:
+        print(f"BUILD CONFIRMATION ERROR: {ledger_err}", file=sys.stderr)
+        print(json.dumps({"error_code": "confirmation_ledger_invalid", "detail": ledger_err}, ensure_ascii=False))
+        return 2
 
-    units: list[dict[str, Any]] = []
-    email_path = units_dir / "000_email.json"
-    preserved_email: dict[str, Any] | None = None
-    if email_path.is_file():
-        try:
-            existing_email = json.loads(email_path.read_text(encoding="utf-8"))
-        except Exception:
-            existing_email = None
-        if _is_authored_email_unit(existing_email, incoming_email_sha):
-            preserved_email = existing_email
-
-    if preserved_email is not None:
-        if preserved_email.get("unit_id") == "u-000-email" and preserved_email.get("section") == "email":
-            email_unit = preserved_email
-        else:
-            email_unit = build_email_unit(src, preserved_email["content"]["response_en"])
-            email_unit["content"] = {**email_unit["content"], **preserved_email["content"]}
-        print("REUSE (authored email): 000_email.json")
-    else:
-        email_unit = build_email_unit(src, email_text)
-        write_json(email_path, email_unit)
-    units.append(email_unit)
-
-    order = 1
-    for row in rows:
-        safe_reviewer = row.reviewer.replace(" ", "").replace("#", "")
-        num = f"{int(row.number):02d}" if row.number.isdigit() else row.number
-        fname = f"{order:03d}_{safe_reviewer}_{row.section}_{num}.json"
-        unit_path = units_dir / fname
-        fingerprint = comment_fingerprint(row.reviewer, row.section, row.number, row.comment_en)
-        unit = build_comment_unit(order, row, src, manuscript_units, si_units)
-        unit["source"] = {**src, "reviewer_comment_fingerprint": fingerprint}
-        previous = reuse_by_fingerprint.get(fingerprint)
-        if previous is not None:
-            # 保留人工字段（content/status 整体承接），provenance/顺序/编号取当前解析。
-            unit["content"] = previous.get("content", unit["content"])
-            unit["status"] = previous.get("status", unit["status"])
-            print(f"REUSE (fingerprint match): {fname}")
-        write_json(unit_path, unit)
-        units.append(unit)
-        order += 1
-
-    index_data = build_index(units)
-    write_json(project_root / "index.json", index_data)
-
-    project_state = {
-        "skill": "reviewer-response-sci",
-        "project_title": args.title,
-        "generated_at": date.today().isoformat(),
-        "incoming_email_sha256": incoming_email_sha,
-        "input_identity": input_identity,
-        "counts": {
-            "total_units": len(units),
-            "comment_units": len(units) - 1,
-            "manuscript_units": len(manuscript_units),
-            "si_units": len(si_units),
-        },
-        "paths": {
-            "units_dir": str(units_dir.resolve()),
-            "manuscript_units_dir": str(manuscript_units_dir.resolve()),
-            "si_units_dir": str(si_units_dir.resolve()),
-            "index_json": str((project_root / "index.json").resolve()),
-            "output_html": str(Path(args.output_html).resolve()),
-        },
-    }
-    write_json(project_root / "project_state.json", project_state)
-
-    # B9 fix: generate manuscript_edit_plan.md skeleton (one row per comment unit)
-    # Each row has uid + [PENDING Step 7] placeholder for revised text.
-    edit_plan_path = project_root / "manuscript_edit_plan.md"
-    if not edit_plan_path.exists():
-        plan_lines = [
-            "# Manuscript Edit Plan\n",
-            "\n",
-            "| unit_id | reviewer | section | comment# | target_doc | section_heading | para_index | Word Find key sentence | revised text to insert |\n",
-            "|---------|----------|---------|----------|------------|-----------------|------------|------------------------|------------------------|\n",
-        ]
-        for u in units:
-            if u.get("section") == "email":
-                continue
-            uid = u["unit_id"]
-            reviewer = u.get("reviewer", "")
-            section = u.get("section", "")
-            cnum = u.get("comment_number", "")
-            aloc = u.get("content", {}).get("atomic_location", {})
-            heading = aloc.get("manuscript_heading_context") or aloc.get("si_heading_context") or "N/A"
-            para_idx = str(aloc.get("manuscript_paragraph_index", aloc.get("si_paragraph_index", "N/A")))
-            key_sent = aloc.get("manuscript_sentence_text") or "N/A"
-            key_sent = " ".join(str(key_sent).split())[:80]
-            target_doc = "SI" if aloc.get("si_unit_id") and not aloc.get("manuscript_unit_id") else "manuscript"
-            plan_lines.append(
-                f"| {uid} | {reviewer} | {section} | {cnum} | {target_doc} | {heading} | {para_idx} | {key_sent} | [PENDING Step 7] |\n"
-            )
-        edit_plan_path.write_text("".join(plan_lines), encoding="utf-8")
-        print(f"WROTE edit plan skeleton: {edit_plan_path} ({len(plan_lines) - 4} comment rows)")
-    else:
-        print(f"SKIP edit plan (already exists): {edit_plan_path}")
-
-    html = render_html(project_title=args.title, index_data=index_data, units=units)
     out_html = Path(args.output_html)
-    out_html.parent.mkdir(parents=True, exist_ok=True)
-    out_html.write_text(html, encoding="utf-8")
+    if out_html.exists() and out_html.is_dir():
+        err_msg = f"BUILD WRITE ERROR: output_html is an existing directory: {out_html}"
+        print(err_msg, file=sys.stderr)
+        return 2
+
+    # ---- 发布（此后才允许写项目目录）----
+    try:
+        manuscript_units_dir.mkdir(parents=True, exist_ok=True)
+        for u in manuscript_units:
+            write_json(project_root / unit_json_relpath(u["unit_id"], "m"), u)
+        if args.si:
+            si_units_dir.mkdir(parents=True, exist_ok=True)
+            for u in si_units:
+                write_json(project_root / unit_json_relpath(u["unit_id"], "s"), u)
+
+        units: list[dict[str, Any]] = []
+        email_path = units_dir / "000_email.json"
+        preserved_email: dict[str, Any] | None = None
+        if email_path.is_file():
+            try:
+                existing_email = json.loads(email_path.read_text(encoding="utf-8"))
+            except Exception:
+                existing_email = None
+            if _is_authored_email_unit(existing_email, incoming_email_sha):
+                preserved_email = existing_email
+
+        if preserved_email is not None:
+            if preserved_email.get("unit_id") == "u-000-email" and preserved_email.get("section") == "email":
+                email_unit = preserved_email
+            else:
+                email_unit = build_email_unit(src, preserved_email["content"]["response_en"])
+                email_unit["content"] = {**email_unit["content"], **preserved_email["content"]}
+            print("REUSE (authored email): 000_email.json")
+        else:
+            email_unit = build_email_unit(src, email_text)
+            write_json(email_path, email_unit)
+        units.append(email_unit)
+
+        order = 1
+        for row in rows:
+            safe_reviewer = row.reviewer.replace(" ", "").replace("#", "")
+            num = f"{int(row.number):02d}" if row.number.isdigit() else row.number
+            fname = f"{order:03d}_{safe_reviewer}_{row.section}_{num}.json"
+            unit_path = units_dir / fname
+            fingerprint = comment_fingerprint(row.reviewer, row.section, row.number, row.comment_en)
+            unit = build_comment_unit(order, row, src, manuscript_units, si_units)
+            unit["source"] = {**src, "reviewer_comment_fingerprint": fingerprint}
+            previous = reuse_by_fingerprint.get(fingerprint)
+            if previous is not None:
+                unit["content"] = previous.get("content", unit["content"])
+                unit["status"] = previous.get("status", unit["status"])
+                print(f"REUSE (fingerprint match): {fname}")
+            write_json(unit_path, unit)
+            units.append(unit)
+            order += 1
+
+        index_data = build_index(units)
+        write_json(project_root / "index.json", index_data)
+
+        project_state = {
+            "skill": "reviewer-response-sci",
+            "project_title": args.title,
+            "generated_at": date.today().isoformat(),
+            "incoming_email_sha256": incoming_email_sha,
+            "input_identity": input_identity,
+            "counts": {
+                "total_units": len(units),
+                "comment_units": len(units) - 1,
+                "manuscript_units": len(manuscript_units),
+                "si_units": len(si_units),
+            },
+            "paths": {
+                "units_dir": str(units_dir.resolve()),
+                "manuscript_units_dir": str(manuscript_units_dir.resolve()),
+                "si_units_dir": str(si_units_dir.resolve()),
+                "index_json": str((project_root / "index.json").resolve()),
+                "output_html": str(out_html.resolve()),
+            },
+        }
+        write_json(project_root / "project_state.json", project_state)
+
+        edit_plan_path = project_root / "manuscript_edit_plan.md"
+        if not edit_plan_path.exists():
+            plan_lines = [
+                "# Manuscript Edit Plan\n",
+                "\n",
+                "| unit_id | reviewer | section | comment# | target_doc | section_heading | para_index | Word Find key sentence | revised text to insert |\n",
+                "|---------|----------|---------|----------|------------|-----------------|------------|------------------------|------------------------|\n",
+            ]
+            for u in units:
+                if u.get("section") == "email":
+                    continue
+                uid = u["unit_id"]
+                reviewer = u.get("reviewer", "")
+                section = u.get("section", "")
+                cnum = u.get("comment_number", "")
+                aloc = u.get("content", {}).get("atomic_location", {})
+                heading = aloc.get("manuscript_heading_context") or aloc.get("si_heading_context") or "N/A"
+                para_idx = str(aloc.get("manuscript_paragraph_index", aloc.get("si_paragraph_index", "N/A")))
+                key_sent = aloc.get("manuscript_sentence_text") or "N/A"
+                key_sent = " ".join(str(key_sent).split())[:80]
+                target_doc = "SI" if aloc.get("si_unit_id") and not aloc.get("manuscript_unit_id") else "manuscript"
+                plan_lines.append(
+                    f"| {uid} | {reviewer} | {section} | {cnum} | {target_doc} | {heading} | {para_idx} | {key_sent} | [PENDING Step 7] |\n"
+                )
+            edit_plan_path.write_text("".join(plan_lines), encoding="utf-8")
+            print(f"WROTE edit plan skeleton: {edit_plan_path} ({len(plan_lines) - 4} comment rows)")
+        else:
+            print(f"SKIP edit plan (already exists): {edit_plan_path}")
+
+        user_exceptions = {
+            u["unit_id"]: get_valid_unit_exceptions(u, ledger=ledger)
+            for u in units
+            if u.get("section") != "email"
+        }
+        html = render_html(
+            project_title=args.title,
+            index_data=index_data,
+            units=units,
+            user_exceptions=user_exceptions,
+        )
+        out_html.parent.mkdir(parents=True, exist_ok=True)
+        tmp_html = out_html.parent / f".{out_html.name}.{os.getpid()}.tmp"
+        try:
+            tmp_html.write_text(html, encoding="utf-8")
+            os.replace(tmp_html, out_html)
+        except Exception:
+            try:
+                if tmp_html.exists():
+                    tmp_html.unlink()
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        print(f"BUILD WRITE ERROR: {exc}", file=sys.stderr)
+        return 2
 
     print(f"WROTE project_state: {project_root / 'project_state.json'}")
     print(f"WROTE index: {project_root / 'index.json'}")

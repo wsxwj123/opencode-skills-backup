@@ -6,9 +6,19 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 
-from unit_glob import load_units
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from rebuttal_rules import (  # noqa: E402
+    configure_utf8_stdio,
+    load_user_confirmations,
+    resolve_cross_ref_target,
+)
+from unit_glob import load_units  # noqa: E402
 
 
 def read_json(path: Path):
@@ -24,49 +34,6 @@ def collect_unit_text(unit: dict) -> str:
         " ".join(c.get("notes_support_zh", [])),
     ]
     return "\n".join(parts)
-
-
-# 描述式 cross_ref 的审稿人号+意见号抽取："Reviewer 2, Comment 3" / "R2C3" / "reviewer 2 comment 3"。
-# 中间允许少量非数字字符（逗号、括号、空格、"'s"），但不跨太远以免把两条无关的号码粘一起。
-_CROSS_REF_RC_RE = re.compile(r"r(?:eviewer)?\s*#?\s*(\d+)\D{0,12}?c(?:omment)?\s*#?\s*(\d+)", re.IGNORECASE)
-
-
-def _numkey(value) -> str:
-    """把 'Reviewer 2' / '3' / 'Comment 3.1' 归一成纯数字键 '2' / '3' / '3.1'（无数字→''）。
-
-    保留全部数字段（而不是只取第一个），这样 comment_number='3.1' 不会被 'Comment 3' 误配上。
-    """
-    return ".".join(re.findall(r"\d+", str(value or "")))
-
-
-def resolve_cross_ref(cross_ref: str, units: list[dict], self_uid: str) -> str:
-    """把 content.cross_ref 解析成它实际指向的 unit_id；指不到 / 指向自己 → 返回 ""。
-
-    两种书写形态并存（见 references/atomic-unit-schema.json 与 decision-rules.md D 段）：
-      - unit_id 式："u-1"                → 按 unit_id 精确匹配（大小写不敏感）
-      - 描述式：   "Reviewer 2, Comment 3" → 抽审稿人号+意见号，配 reviewer + comment_number
-    顺带容忍 "R2C3"、全小写、无空格等紧凑变体：书写差异不该左右门禁结论，
-    但"指不到任何真实 unit"（幽灵目标）必须不豁免——否则任意非空串即可关掉 RR10 硬门禁。
-    自引用同样无效：落点不可能由 unit 自己承载。
-    """
-    ref = (cross_ref or "").strip()
-    if not ref:
-        return ""
-    for u in units:
-        uid = str(u.get("unit_id", "") or "")
-        if uid and uid != self_uid and uid.lower() == ref.lower():
-            return uid
-    m = _CROSS_REF_RC_RE.search(ref)
-    if not m:
-        return ""
-    r_no, c_no = m.group(1), m.group(2)
-    for u in units:
-        uid = str(u.get("unit_id", "") or "")
-        if not uid or uid == self_uid:
-            continue
-        if _numkey(u.get("reviewer", "")) == r_no and _numkey(u.get("comment_number", "")) == c_no:
-            return uid
-    return ""
 
 
 def _write_landing_table(path: Path, rows: list[tuple[str, str, str, str, str]]) -> None:
@@ -91,6 +58,7 @@ def _write_landing_table(path: Path, rows: list[tuple[str, str, str, str, str]])
 
 
 def main() -> int:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Consistency checker for reviewer-response units")
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--rules", default="")
@@ -98,7 +66,7 @@ def main() -> int:
     parser.add_argument(
         "--emit-table",
         default="",
-        help="写一份面向用户的『承诺↔落点对照表』markdown 到该路径（Step 7.5 摆给用户）",
+        help="写一份面向用户的承诺与落点对照表 markdown 到该路径",
     )
     args = parser.parse_args()
 
@@ -106,7 +74,19 @@ def main() -> int:
     rules_path = Path(args.rules) if args.rules else Path(__file__).resolve().parents[1] / "references" / "consistency-rules.json"
     rules = read_json(rules_path)
 
+    ledger, ledger_err = load_user_confirmations(root)
+    if ledger_err is not None:
+        print("CONSISTENCY_CHECK: FAIL")
+        print(f"- {ledger_err}")
+        return 1
+
     units = load_units(root / "units")
+    comment_units = [u for u in units if u.get("section") != "email"]
+    valid_unit_ids = {
+        str(u.get("unit_id", "")).strip()
+        for u in comment_units
+        if isinstance(u.get("unit_id"), str) and u.get("unit_id").strip()
+    }
     text_by_unit = {u.get("unit_id", ""): collect_unit_text(u) for u in units}
     merged_text = "\n".join(text_by_unit.values())
 
@@ -173,13 +153,11 @@ def main() -> int:
         response_en = c.get("response_en", "")
         mod_actions = c.get("modification_actions", [])
         revised = c.get("revised_excerpt_en", "")
-        # 跨审稿人呼应去重：本 unit 若把回复交叉指向另一条已实答的 unit，其承诺的落点由
-        # 被指向的 canonical unit 承载，本 unit 不再重复要求落点——否则
-        # "As noted in our response to Reviewer 2..." 里的 we added X 会被误判为无落点 FAIL。
-        # 但必须**解析得到一个真实存在、且不是自己的 unit** 才豁免：只看 cross_ref 非空的话，
-        # 随便填一句 "Reviewer 9, Comment 99" 就能静默关掉这道硬门禁。
-        cross_ref = str(c.get("cross_ref", "") or "").strip()
-        cross_target = resolve_cross_ref(cross_ref, units, uid)
+        cross_ref_raw = c.get("cross_ref")
+        if isinstance(cross_ref_raw, dict):
+            cross_ref = str(cross_ref_raw.get("target_unit_id") or cross_ref_raw.get("unit_id") or "").strip()
+        else:
+            cross_ref = str(cross_ref_raw or "").strip()
 
         # Skip if unit is still a placeholder (not yet filled by AI)
         if "AI_FILL_REQUIRED" in response_en or "【待AI" in response_en:
@@ -217,17 +195,8 @@ def main() -> int:
             )
             zh_fallback_ok = zh_fields_filled and actions_have_type
 
-            # 3) Tighten the Chinese fallback for "newly added substantive content"
-            #    promises. Filled-and-non-placeholder is too weak: a promise to add
-            #    a new experiment must leave an add-landing somewhere, not just a
-            #    non-empty Chinese field on an unrelated caption tweak. We require
-            #    the landing point (action_type / target / reason / revised excerpt,
-            #    EN or ZH) to carry an addition signal; a landing that is purely a
-            #    wording / unit / typo fix carries none and is downgraded to WARN.
-            #    Non-substantive promises (clarified/corrected/updated wording) keep
-            #    the original lenient fallback so genuine bilingual matches do not
-            #    become false positives.
-            if zh_fallback_ok and SUBSTANTIVE_ADD_RE.search(promise):
+            is_substantive = bool(SUBSTANTIVE_ADD_RE.search(promise))
+            if zh_fallback_ok and is_substantive:
                 revised_zh = c.get("revised_excerpt_zh", "")
                 landing_text = " ".join(
                     [a.get("action_type", "") + a.get("target", "") + a.get("reason", "") for a in mod_actions]
@@ -243,6 +212,20 @@ def main() -> int:
                 )
                 zh_fallback_ok = has_add_action or landing_has_add_signal
 
+            target_unit, xref_status = resolve_cross_ref_target(
+                u,
+                comment_units,
+                valid_unit_ids=valid_unit_ids,
+                require_atomic_location=False,
+                require_modification_landing=is_substantive,
+                ledger=ledger,
+            )
+            cross_target = (
+                str(target_unit.get("unit_id", ""))
+                if (xref_status == "ok" and isinstance(target_unit, dict))
+                else ""
+            )
+
             found = (
                 found_in_actions_en
                 or found_in_revised_en
@@ -251,9 +234,8 @@ def main() -> int:
             )
 
             # 记一行对照表：类型(实质新增/措辞) + 落点有无 + 落点位置。
-            is_substantive = bool(SUBSTANTIVE_ADD_RE.search(promise))
             if cross_target:
-                where = f"交叉引用 → {cross_ref}"
+                where = f"交叉引用 -> {cross_ref}"
             elif found_in_actions_en:
                 where = "modification_actions"
             elif found_in_revised_en:
@@ -261,9 +243,9 @@ def main() -> int:
             elif zh_fallback_ok:
                 where = "中文字段(response_zh/notes/actions)"
             elif cross_ref:
-                where = f"—（cross_ref『{cross_ref}』指不到任何 unit）"
+                where = f"无（cross_ref 无效，code={xref_status}）"
             else:
-                where = "—（未找到）"
+                where = "无（未找到）"
             table_rows.append((
                 uid,
                 promise.strip(),
@@ -272,28 +254,22 @@ def main() -> int:
                 where,
             ))
 
-            # A promise lives in response_en independent of whether revised_excerpt_en
-            # is "无": a unit often promises (e.g.) "added a new control" while landing
-            # the change in SI/main text outside the excerpt and leaving revised="无".
-            # The landing point is therefore sought in modification_actions / Chinese
-            # fields (all folded into `found`), NOT gated on revised being non-empty.
-            # revised="无" no longer exempts the promise from the check.
             if not found:
                 msg = (
                     f"[{uid}] response_en promises '{promise}' but no matching entry found "
                     f"in modification_actions, revised_excerpt_en, or Chinese fields"
                 )
-                # Promising NEW substantive content (a new experiment/analysis/figure/
-                # dataset/control...) with no landing point is a hard failure: the reply
-                # claims work that leaves no trace in the revision plan. Non-substantive
-                # wording promises stay WARN.
-                if SUBSTANTIVE_ADD_RE.search(promise):
-                    fails.append(msg + " [SUBSTANTIVE ADDITION — no landing point]")
+                if is_substantive:
+                    fails.append(msg + " [SUBSTANTIVE ADDITION: no landing point]")
                 else:
                     warnings.append(msg)
 
     if args.emit_table:
-        _write_landing_table(Path(args.emit_table), table_rows)
+        try:
+            _write_landing_table(Path(args.emit_table), table_rows)
+        except OSError as exc:
+            sys.stderr.write(f"ERROR: failed to write landing table ({args.emit_table}): {exc}\n")
+            return 2
 
     blocking = list(conflicts)
     blocking += [f"MISSING LANDING: {f}" for f in fails]

@@ -20,20 +20,20 @@ from build_full_package import (  # noqa: E402
     comment_fingerprint,
     comments_semantic_sha256,
     docx_semantic_sha256,
-    extract_email,
+    extract_semantic_email,
     read_docx_text_from_bytes,
     sha256_hex,
 )
 from rebuttal_rules import (  # noqa: E402
     NO_CHANGE_WORDS,
     configure_utf8_stdio,
-    has_valid_cross_ref,
+    has_valid_user_confirmation,
     is_no_change_text,
     is_pure_rebuttal_no_change,
     is_rebuttal_strategy,
-    is_user_confirmed_deferred,
-    is_user_confirmed_manual,
+    load_user_confirmations,
     normalize_text,
+    resolve_cross_ref_target,
 )
 
 
@@ -43,11 +43,10 @@ REQUIRED_LINK_KEYS = ["anchors", "manuscript_unit_ids", "si_unit_ids"]
 PLACEHOLDERS = {"", "not provided by user", "[ai_fill_required] response to reviewer in english.", "[ai_fill_required] revised manuscript/si text in english."}
 
 
-_DEFERRED_HINT = (
-    " (contains 'Not provided by user'; "
-    "set status.user_confirmed_deferred=true only after explicit user confirmation)"
+_DEFERRED_NOTICE = (
+    " (contains 'Not provided by user'; requires explicit user verification and interactive ledger record)"
 )
-_MANUAL_HINT = "; set status.user_confirmed_manual=true only after explicit user confirmation"
+_MANUAL_NOTICE = "; manual confirmation must be recorded interactively in ledger"
 
 
 def _norm(s: object) -> str:
@@ -60,9 +59,9 @@ def _is_not_provided_text(v: object) -> bool:
     return _norm(v) == "not provided by user"
 
 
-def _deferred_hint(v: object, *, confirmed_deferred: bool) -> str:
+def _deferred_notice(v: object, *, confirmed_deferred: bool) -> str:
     if not confirmed_deferred and _is_not_provided_text(v):
-        return _DEFERRED_HINT
+        return _DEFERRED_NOTICE
     return ""
 
 
@@ -94,7 +93,12 @@ def _read_json_dict(path: Path, label: str, errors: list[str]) -> dict[str, Any]
 
 def _load_units_with_paths(units_dir: Path, errors: list[str]) -> list[tuple[Path, dict[str, Any]]]:
     units: list[tuple[Path, dict[str, Any]]] = []
-    for p in sorted(units_dir.glob("*.json")):
+    try:
+        files = sorted(units_dir.glob("*.json"))
+    except OSError as exc:
+        errors.append(f"Unable to read units directory ({units_dir}): {exc}")
+        return units
+    for p in files:
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -119,7 +123,12 @@ def _load_units_strict(units_dir: Path, errors: list[str]) -> list[dict[str, Any
 
 def _load_source_units_strict(source_dir: Path, label: str, errors: list[str]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for p in sorted(source_dir.glob("*.json")):
+    try:
+        files = sorted(source_dir.glob("*.json"))
+    except OSError as exc:
+        errors.append(f"Unable to read {label} directory ({source_dir}): {exc}")
+        return out
+    for p in files:
         item = _read_json_dict(p, f"{label} unit", errors)
         if item is not None:
             out.append(item)
@@ -181,7 +190,7 @@ def _verify_input_identity(state: dict, units: list[dict], errors: list[str]) ->
         try:
             comments_text = read_docx_text_from_bytes(comments_bytes)
             rows = collect_comment_pairs(comments_text)
-            current = comments_semantic_sha256(rows, extract_email(comments_text))
+            current = comments_semantic_sha256(rows, extract_semantic_email(comments_text))
         except Exception as exc:
             _bad(f"comments source unparsable: {exc.__class__.__name__}")
         else:
@@ -277,6 +286,9 @@ def main() -> int:
 
     state = _read_json_dict(state_p, "project_state.json", errors)
     index_data = _read_json_dict(index_p, "index.json", errors)
+    ledger, ledger_err = load_user_confirmations(root)
+    if ledger_err is not None:
+        errors.append(ledger_err)
     unit_entries = _load_units_with_paths(units_dir, errors)
     units = [data for _, data in unit_entries]
 
@@ -418,18 +430,24 @@ def main() -> int:
         en_nc = is_no_change_text(revised_en_val)
         zh_nc = is_no_change_text(revised_zh_val)
         pure_rebuttal_nc = is_pure_rebuttal_no_change(content)
-        valid_xref = has_valid_cross_ref(
+        _, xref_status = resolve_cross_ref_target(
             u,
-            valid_unit_ids,
-            units=comment_units,
+            comment_units,
+            valid_unit_ids=valid_unit_ids,
             self_aliases={unit_path.stem},
+            require_atomic_location=True,
+            require_modification_landing=False,
+            ledger=ledger,
         )
-        confirmed_deferred = is_user_confirmed_deferred(u)
-        confirmed_manual = is_user_confirmed_manual(u)
+        valid_xref = xref_status == "ok"
+        if xref_status not in {"empty", "ok"}:
+            errors.append(f"Unit {uid} invalid cross_ref ({xref_status})")
+        confirmed_deferred = has_valid_user_confirmation(u, "deferred", ledger=ledger)
+        confirmed_manual = has_valid_user_confirmation(u, "manual", ledger=ledger)
 
         if not args.allow_placeholder:
             if _is_placeholder_text(response_en_val, allow_not_provided=confirmed_deferred):
-                hint = _deferred_hint(response_en_val, confirmed_deferred=confirmed_deferred)
+                hint = _deferred_notice(response_en_val, confirmed_deferred=confirmed_deferred)
                 errors.append(f"Unit {uid} response_en is placeholder/empty{hint}")
 
             if valid_xref:
@@ -437,7 +455,7 @@ def main() -> int:
                     errors.append(f"Unit {uid} revised_excerpt_en is placeholder/empty")
             else:
                 if not en_nc and _is_placeholder_text(revised_en_val, allow_not_provided=confirmed_deferred):
-                    hint = _deferred_hint(revised_en_val, confirmed_deferred=confirmed_deferred)
+                    hint = _deferred_notice(revised_en_val, confirmed_deferred=confirmed_deferred)
                     errors.append(f"Unit {uid} revised_excerpt_en is placeholder/empty{hint}")
                 elif en_nc and not is_rebuttal:
                     errors.append(
@@ -452,7 +470,7 @@ def main() -> int:
             ]
             for field_name, value in ai_fields:
                 if _is_placeholder_text(value, allow_not_provided=confirmed_deferred):
-                    hint = _deferred_hint(value, confirmed_deferred=confirmed_deferred)
+                    hint = _deferred_notice(value, confirmed_deferred=confirmed_deferred)
                     errors.append(f"Unit {uid} {field_name} is placeholder/empty{hint}")
 
             if valid_xref:
@@ -460,7 +478,7 @@ def main() -> int:
                     errors.append(f"Unit {uid} revised_excerpt_zh is placeholder/empty")
             else:
                 if not zh_nc and _is_placeholder_text(revised_zh_val, allow_not_provided=confirmed_deferred):
-                    hint = _deferred_hint(revised_zh_val, confirmed_deferred=confirmed_deferred)
+                    hint = _deferred_notice(revised_zh_val, confirmed_deferred=confirmed_deferred)
                     errors.append(f"Unit {uid} revised_excerpt_zh is placeholder/empty{hint}")
                 elif zh_nc and not is_rebuttal:
                     errors.append(
@@ -481,7 +499,7 @@ def main() -> int:
                 or any(_is_placeholder_text(x, allow_not_provided=confirmed_deferred) for x in notes_core)
             ):
                 has_np = isinstance(notes_core, list) and any(_is_not_provided_text(x) for x in notes_core)
-                hint = _DEFERRED_HINT if (not confirmed_deferred and has_np) else ""
+                hint = _DEFERRED_NOTICE if (not confirmed_deferred and has_np) else ""
                 errors.append(f"Unit {uid} notes_core_zh is placeholder/empty{hint}")
             if (
                 not isinstance(notes_support, list)
@@ -489,7 +507,7 @@ def main() -> int:
                 or any(_is_placeholder_text(x, allow_not_provided=confirmed_deferred) for x in notes_support)
             ):
                 has_np = isinstance(notes_support, list) and any(_is_not_provided_text(x) for x in notes_support)
-                hint = _DEFERRED_HINT if (not confirmed_deferred and has_np) else ""
+                hint = _DEFERRED_NOTICE if (not confirmed_deferred and has_np) else ""
                 errors.append(f"Unit {uid} notes_support_zh is placeholder/empty{hint}")
 
         all_placeholders_or_no_change = PLACEHOLDERS | NO_CHANGE_WORDS
@@ -502,7 +520,7 @@ def main() -> int:
 
         if excerpt_state == "needs_manual_revision" and not args.allow_placeholder and not confirmed_manual:
             errors.append(
-                f"Unit {uid} excerpt_state=needs_manual_revision (manual revision required{_MANUAL_HINT})"
+                f"Unit {uid} excerpt_state=needs_manual_revision (manual revision required{_MANUAL_NOTICE})"
             )
 
         atomic_loc = content.get("atomic_location")
