@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -402,49 +404,508 @@ def _is_reviewer_quote_context(
     return _phrase_in_reviewer_comment(inner, reviewer_comment_text, is_zh=is_zh)
 
 
-def _load_source_stat_cache(
-    source_dir: Path,
-    label: str,
-    fatal_errors: list[str],
-    *,
-    optional: bool = False,
-) -> dict[str, set[str]]:
-    """Pre-extract normalized statistics per unit_id from manuscript_units or si_units."""
-    cache: dict[str, set[str]] = {}
-    if not source_dir.exists():
-        if not optional:
-            return cache
-        return cache
-    if not source_dir.is_dir():
-        fatal_errors.append(f"{label} path is not a directory: {source_dir}")
-        return cache
-    try:
-        files = sorted(source_dir.glob("*.json"))
-    except OSError as exc:
-        fatal_errors.append(f"failed to list {label} directory ({source_dir}): {exc}")
+_ABSENT_SENTINEL = "absent:v1"
+_COMMENT_FINGERPRINT_RE = re.compile(r"^sha256:v1:[0-9a-f]{64}$")
+
+
+def _clean_id_list(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str):
+            val = item.strip()
+            if val:
+                out.append(val)
+    return out
+
+
+def _clean_meta_str(raw: Any) -> str:
+    if isinstance(raw, bool):
+        return ""
+    if isinstance(raw, (str, int)):
+        return str(raw).strip()
+    return ""
+
+
+def _clean_raw_meta_str(raw: Any) -> str:
+    if isinstance(raw, bool):
+        return ""
+    if isinstance(raw, (str, int)):
+        return str(raw)
+    return ""
+
+
+def _clean_order(raw: Any) -> int | None:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return None
+
+
+def _build_user_stat_set(user_stats: list[str]) -> set[str]:
+    trusted: set[str] = set()
+    for u_stat in user_stats:
+        if not isinstance(u_stat, str):
+            continue
+        norm_st = _normalize_stat_expr(u_stat)
+        if norm_st:
+            trusted.add(norm_st)
+        trusted.update(_extract_stat_expressions(u_stat))
+    return trusted
+
+
+def _has_uncovered_statistics(
+    text: str,
+    user_stats: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """Return True iff text contains any statistical match not covered by user_stats."""
+    if not text:
+        return False
+    for pat in RISK_PATTERNS["fabricated_statistics"]:
+        for m in re.finditer(pat, text, flags=re.IGNORECASE):
+            if not _stat_grounded_in_text(text, m, "", user_stats):
+                return True
+    return False
+
+
+class _SourceTrustLoader:
+    """Lazily verify source DOCX files against project_state.json and cache trusted statistics."""
+
+    def __init__(self, project_root: Path, comment_units: list[dict[str, Any]]) -> None:
+        self.project_root = project_root
+        self.comment_units = comment_units
+        self.project_errors: list[tuple[str, str, str]] = []
+        self._project_error_codes: set[str] = set()
+
+        self._state_loaded = False
+        self._identity_ok = False
+        self._ms_path: Path | None = None
+        self._ms_expected_hash = ""
+        self._comments_path: Path | None = None
+        self._comments_expected_hash = ""
+        self._si_absent = True
+        self._si_path: Path | None = None
+        self._si_expected_hash = ""
+
+        self._bfp_attempted = False
+        self._bfp: Any = None
+
+        self._ms_loaded = False
+        self._ms_cache: dict[str, set[str]] = {}
+
+        self._si_loaded = False
+        self._si_cache: dict[str, set[str]] = {}
+
+        self._comments_loaded = False
+        self._comments_ready = False
+        self._comment_row_stats: list[set[str]] = []
+        self._comment_map_by_obj: dict[int, tuple[int | None, str | None, str | None]] = {}
+
+    def _record_project_error(self, reason_code: str, detail: str) -> None:
+        if reason_code in self._project_error_codes:
+            return
+        self._project_error_codes.add(reason_code)
+        self.project_errors.append(("project", "source_verification_error", f"{reason_code}: {detail}"))
+
+    def _resolve_source_path(self, raw_path: str) -> Path:
+        p = Path(raw_path)
+        if not p.is_absolute():
+            p = self.project_root / p
+        return p
+
+    def _read_regular_file_bytes(self, path: Path, missing_code: str, label: str) -> bytes | None:
+        try:
+            st = os.stat(path)
+        except OSError as exc:
+            self._record_project_error(missing_code, f"{label} source missing or unreadable ({path}): {exc}")
+            return None
+        if not stat.S_ISREG(st.st_mode):
+            self._record_project_error(missing_code, f"{label} source is not a regular file ({path})")
+            return None
+        try:
+            return path.read_bytes()
+        except OSError as exc:
+            self._record_project_error(missing_code, f"{label} source unreadable ({path}): {exc}")
+            return None
+
+    def _ensure_bfp(self) -> Any:
+        if self._bfp_attempted:
+            return self._bfp
+        self._bfp_attempted = True
+        try:
+            import build_full_package as bfp
+        except ImportError as exc:
+            self._record_project_error("docx_dependency_missing", f"python-docx dependency unavailable: {exc}")
+            return None
+        self._bfp = bfp
+        return bfp
+
+    def _ensure_identity(self) -> bool:
+        if self._state_loaded:
+            return self._identity_ok
+        self._state_loaded = True
+        state_path = self.project_root / "project_state.json"
+        try:
+            st = os.stat(state_path)
+        except FileNotFoundError:
+            self._record_project_error("project_state_missing", f"project_state.json not found ({state_path})")
+            return False
+        except NotADirectoryError:
+            self._record_project_error("project_state_missing", f"project_state.json path invalid ({state_path})")
+            return False
+        except OSError as exc:
+            self._record_project_error("project_state_invalid", f"project_state.json unreadable ({state_path}): {exc}")
+            return False
+        if not stat.S_ISREG(st.st_mode):
+            self._record_project_error("project_state_missing", f"project_state.json is not a regular file ({state_path})")
+            return False
+
+        try:
+            raw_text = state_path.read_bytes().decode("utf-8")
+            state = json.loads(raw_text)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._record_project_error("project_state_invalid", f"invalid project_state.json ({state_path}): {exc}")
+            return False
+        if not isinstance(state, dict):
+            self._record_project_error("project_state_invalid", "project_state.json top-level must be an object")
+            return False
+
+        identity = state.get("input_identity")
+        if not isinstance(identity, dict):
+            self._record_project_error("input_identity_missing_or_invalid", "missing or invalid input_identity")
+            return False
+        semantic = identity.get("semantic")
+        if not isinstance(semantic, dict):
+            self._record_project_error("input_identity_missing_or_invalid", "missing or invalid input_identity.semantic")
+            return False
+
+        parsed: dict[str, tuple[Path, str]] = {}
+        for key in ("manuscript", "comments"):
+            rec = identity.get(key)
+            sem_hash = semantic.get(f"{key}_sha256")
+            if not isinstance(rec, dict):
+                self._record_project_error("input_identity_missing_or_invalid", f"input_identity.{key} must be an object")
+                return False
+            raw_p = rec.get("path")
+            if not isinstance(raw_p, str) or not raw_p.strip():
+                self._record_project_error("input_identity_missing_or_invalid", f"input_identity.{key}.path must be a non-empty string")
+                return False
+            if not isinstance(sem_hash, str) or not sem_hash.strip() or sem_hash == _ABSENT_SENTINEL:
+                self._record_project_error("input_identity_missing_or_invalid", f"input_identity.semantic.{key}_sha256 is missing or invalid")
+                return False
+            parsed[key] = (self._resolve_source_path(raw_p.strip()), sem_hash.strip())
+
+        si_rec = identity.get("si")
+        si_sem = semantic.get("si_sha256")
+        if si_rec == _ABSENT_SENTINEL and si_sem == _ABSENT_SENTINEL:
+            self._si_absent = True
+            self._si_path = None
+            self._si_expected_hash = _ABSENT_SENTINEL
+        elif (
+            isinstance(si_rec, dict)
+            and isinstance(si_rec.get("path"), str)
+            and si_rec["path"].strip()
+            and isinstance(si_sem, str)
+            and si_sem.strip()
+            and si_sem != _ABSENT_SENTINEL
+        ):
+            self._si_absent = False
+            self._si_path = self._resolve_source_path(si_rec["path"].strip())
+            self._si_expected_hash = si_sem.strip()
+        else:
+            self._record_project_error("input_identity_missing_or_invalid", "input_identity.si and semantic.si_sha256 are invalid or inconsistent")
+            return False
+
+        self._ms_path, self._ms_expected_hash = parsed["manuscript"]
+        self._comments_path, self._comments_expected_hash = parsed["comments"]
+        self._identity_ok = True
+        return True
+
+    @staticmethod
+    def _extract_unit_cache(units: list[dict[str, Any]]) -> dict[str, set[str]]:
+        cache: dict[str, set[str]] = {}
+        for u in units:
+            uid = str(u.get("unit_id") or "").strip()
+            if not uid:
+                continue
+            parts: list[str] = []
+            txt = u.get("text")
+            if isinstance(txt, str) and txt.strip():
+                parts.append(txt)
+            caps = u.get("figure_captions")
+            if isinstance(caps, list):
+                parts.extend(c for c in caps if isinstance(c, str) and c.strip())
+            cache[uid] = _extract_stat_expressions("\n".join(parts))
         return cache
 
-    for fp in files:
+    def _ensure_manuscript(self) -> dict[str, set[str]]:
+        if self._ms_loaded:
+            return self._ms_cache
+        self._ms_loaded = True
+        if not self._ensure_identity() or self._ms_path is None:
+            return self._ms_cache
+        bfp = self._ensure_bfp()
+        if bfp is None:
+            return self._ms_cache
+
+        raw = self._read_regular_file_bytes(self._ms_path, "manuscript_source_missing_or_unreadable", "manuscript")
+        if raw is None:
+            return self._ms_cache
         try:
-            data = json.loads(fp.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            fatal_errors.append(f"invalid JSON in {label} ({fp.name}): {exc}")
-            continue
-        if not isinstance(data, dict):
-            fatal_errors.append(f"invalid JSON in {label} ({fp.name}): top-level must be object")
-            continue
-        uid = str(data.get("unit_id") or fp.stem).strip()
-        if not uid:
-            continue
-        parts: list[str] = []
-        txt = data.get("text")
-        if isinstance(txt, str) and txt.strip():
-            parts.append(txt)
-        caps = data.get("figure_captions")
-        if isinstance(caps, list):
-            parts.extend(str(c) for c in caps if isinstance(c, str) and c.strip())
-        cache[uid] = _extract_stat_expressions("\n".join(parts))
-    return cache
+            actual_hash = bfp.docx_semantic_sha256(raw)
+        except Exception as exc:
+            self._record_project_error("manuscript_source_unparsable", f"failed to parse manuscript docx ({self._ms_path}): {exc}")
+            return self._ms_cache
+        if actual_hash != self._ms_expected_hash:
+            self._record_project_error("manuscript_semantic_hash_mismatch", f"manuscript semantic hash mismatch ({self._ms_path})")
+            return self._ms_cache
+        try:
+            ms_units = bfp.atomize_docx_units_in_memory(raw, "m")
+        except Exception as exc:
+            self._record_project_error("manuscript_source_unparsable", f"failed to atomize manuscript docx ({self._ms_path}): {exc}")
+            return self._ms_cache
+        self._ms_cache = self._extract_unit_cache(ms_units)
+        return self._ms_cache
+
+    def _ensure_si(self) -> dict[str, set[str]]:
+        if self._si_loaded:
+            return self._si_cache
+        self._si_loaded = True
+        if not self._ensure_identity():
+            return self._si_cache
+        if self._si_absent or self._si_path is None:
+            self._record_project_error("si_source_missing_or_unreadable", "si_unit_ids referenced in project without SI source (absent:v1)")
+            return self._si_cache
+        bfp = self._ensure_bfp()
+        if bfp is None:
+            return self._si_cache
+
+        raw = self._read_regular_file_bytes(self._si_path, "si_source_missing_or_unreadable", "si")
+        if raw is None:
+            return self._si_cache
+        try:
+            actual_hash = bfp.docx_semantic_sha256(raw)
+        except Exception as exc:
+            self._record_project_error("si_source_unparsable", f"failed to parse si docx ({self._si_path}): {exc}")
+            return self._si_cache
+        if actual_hash != self._si_expected_hash:
+            self._record_project_error("si_semantic_hash_mismatch", f"si semantic hash mismatch ({self._si_path})")
+            return self._si_cache
+        try:
+            si_units = bfp.atomize_docx_units_in_memory(raw, "s")
+        except Exception as exc:
+            self._record_project_error("si_source_unparsable", f"failed to atomize si docx ({self._si_path}): {exc}")
+            return self._si_cache
+        self._si_cache = self._extract_unit_cache(si_units)
+        return self._si_cache
+
+    def _ensure_comments(self) -> bool:
+        if self._comments_loaded:
+            return self._comments_ready
+        self._comments_loaded = True
+        if not self._ensure_identity() or self._comments_path is None:
+            return False
+        bfp = self._ensure_bfp()
+        if bfp is None:
+            return False
+
+        raw = self._read_regular_file_bytes(self._comments_path, "comments_source_missing_or_unreadable", "comments")
+        if raw is None:
+            return False
+        try:
+            comments_text = bfp.read_docx_text_from_bytes(raw)
+            ordered_rows = bfp.collect_comment_pairs(comments_text)
+            sem_email = bfp.extract_semantic_email(comments_text)
+            actual_hash = bfp.comments_semantic_sha256(ordered_rows, sem_email)
+        except Exception as exc:
+            self._record_project_error("comments_source_unparsable", f"failed to parse comments docx ({self._comments_path}): {exc}")
+            return False
+        if actual_hash != self._comments_expected_hash:
+            self._record_project_error("comments_semantic_hash_mismatch", f"comments semantic hash mismatch ({self._comments_path})")
+            return False
+
+        simplify_ws = bfp.simplify_ws
+        fp_to_indices: dict[str, list[int]] = {}
+        key_to_indices: dict[tuple[str, str, str], list[int]] = {}
+        self._comment_row_stats = []
+        for idx, row in enumerate(ordered_rows):
+            fp = bfp.comment_fingerprint(row.reviewer, row.section, row.number, row.comment_en)
+            fp_to_indices.setdefault(fp, []).append(idx)
+            triple = (
+                simplify_ws(row.reviewer).lower(),
+                simplify_ws(row.section).lower(),
+                simplify_ws(row.number).lower(),
+            )
+            key_to_indices.setdefault(triple, []).append(idx)
+            self._comment_row_stats.append(_extract_stat_expressions(row.comment_en))
+
+        total_rows = len(ordered_rows)
+        total_comment_units = len(self.comment_units)
+
+        def _resolve_by_order(
+            u_order: int | None,
+            u_rev: str,
+            u_sec: str,
+            u_num: str,
+            candidates: list[int] | None,
+        ) -> int | None:
+            if u_order is None or total_comment_units != total_rows:
+                return None
+            if not (1 <= u_order <= total_rows):
+                return None
+            idx = u_order - 1
+            if candidates is not None and idx not in candidates:
+                return None
+            row = ordered_rows[idx]
+            if u_rev and simplify_ws(u_rev).lower() != simplify_ws(row.reviewer).lower():
+                return None
+            if u_sec and simplify_ws(u_sec).lower() != simplify_ws(row.section).lower():
+                return None
+            if u_num and simplify_ws(u_num).lower() != simplify_ws(row.number).lower():
+                return None
+            return idx
+
+        preliminary: dict[int, tuple[int | None, str | None, str | None]] = {}
+        row_hits: dict[int, int] = {}
+
+        for unit in self.comment_units:
+            source = unit.get("source") if isinstance(unit.get("source"), dict) else {}
+            content = unit.get("content") if isinstance(unit.get("content"), dict) else {}
+            u_rev = _clean_meta_str(unit.get("reviewer"))
+            u_sec = _clean_meta_str(unit.get("section"))
+            u_num = _clean_meta_str(unit.get("comment_number"))
+            u_order = _clean_order(unit.get("order"))
+
+            fp_raw = source.get("reviewer_comment_fingerprint")
+            has_fp = fp_raw is not None and not (isinstance(fp_raw, str) and not fp_raw.strip())
+
+            mapped_idx: int | None = None
+            err_code: str | None = None
+            err_msg: str | None = None
+
+            if has_fp:
+                if not isinstance(fp_raw, str):
+                    err_code = "comment_fingerprint_invalid_or_missing_in_source"
+                    err_msg = "source.reviewer_comment_fingerprint must be a string"
+                else:
+                    fp = fp_raw.strip()
+                    if not _COMMENT_FINGERPRINT_RE.fullmatch(fp):
+                        err_code = "comment_fingerprint_invalid_or_missing_in_source"
+                        err_msg = "source.reviewer_comment_fingerprint has invalid format"
+                    elif fp not in fp_to_indices:
+                        err_code = "comment_fingerprint_invalid_or_missing_in_source"
+                        err_msg = "source.reviewer_comment_fingerprint not found in comments source"
+                    else:
+                        rc_en_raw = content.get("reviewer_comment_en")
+                        if not isinstance(rc_en_raw, str):
+                            err_code = "reviewer_comment_tampered"
+                            err_msg = "content.reviewer_comment_en is missing or not a string"
+                        else:
+                            recomputed = bfp.comment_fingerprint(
+                                _clean_raw_meta_str(unit.get("reviewer")),
+                                _clean_raw_meta_str(unit.get("section")),
+                                _clean_raw_meta_str(unit.get("comment_number")),
+                                rc_en_raw,
+                            )
+                            if recomputed != fp:
+                                err_code = "reviewer_comment_tampered"
+                                err_msg = "recomputed comment fingerprint does not match source.reviewer_comment_fingerprint"
+                            else:
+                                indices = fp_to_indices[fp]
+                                if len(indices) == 1:
+                                    mapped_idx = indices[0]
+                                else:
+                                    mapped_idx = _resolve_by_order(u_order, u_rev, u_sec, u_num, indices)
+                                    if mapped_idx is None:
+                                        err_code = "comment_mapping_unresolvable"
+                                        err_msg = "duplicate source comment fingerprints cannot be disambiguated by order"
+            else:
+                if u_rev and u_sec and u_num:
+                    triple = (
+                        simplify_ws(u_rev).lower(),
+                        simplify_ws(u_sec).lower(),
+                        simplify_ws(u_num).lower(),
+                    )
+                    candidates = key_to_indices.get(triple, [])
+                    if len(candidates) == 1:
+                        mapped_idx = candidates[0]
+                    elif len(candidates) > 1:
+                        mapped_idx = _resolve_by_order(u_order, u_rev, u_sec, u_num, candidates)
+                else:
+                    mapped_idx = _resolve_by_order(u_order, u_rev, u_sec, u_num, None)
+
+                if mapped_idx is None:
+                    err_code = "comment_mapping_unresolvable"
+                    err_msg = "comment unit without fingerprint cannot be uniquely mapped to comments source"
+                else:
+                    src_comment = simplify_ws(ordered_rows[mapped_idx].comment_en)
+                    if src_comment:
+                        rc_en_raw = content.get("reviewer_comment_en")
+                        if (
+                            not isinstance(rc_en_raw, str)
+                            or not simplify_ws(rc_en_raw)
+                            or simplify_ws(rc_en_raw) != src_comment
+                        ):
+                            mapped_idx = None
+                            err_code = "reviewer_comment_tampered"
+                            err_msg = "content.reviewer_comment_en does not match comments source"
+
+            preliminary[id(unit)] = (mapped_idx, err_code, err_msg)
+            if mapped_idx is not None and err_code is None:
+                row_hits[mapped_idx] = row_hits.get(mapped_idx, 0) + 1
+
+        self._comment_map_by_obj = {}
+        for obj_id, (mapped_idx, err_code, err_msg) in preliminary.items():
+            if mapped_idx is not None and err_code is None and row_hits.get(mapped_idx, 0) > 1:
+                self._comment_map_by_obj[obj_id] = (
+                    None,
+                    "comment_mapping_duplicate",
+                    f"multiple comment units map to source comment index {mapped_idx}",
+                )
+            else:
+                self._comment_map_by_obj[obj_id] = (mapped_idx, err_code, err_msg)
+
+        self._comments_ready = True
+        return True
+
+    def collect_trusted_stats_for_unit(
+        self,
+        unit: dict[str, Any],
+        uid: str,
+        *,
+        is_email: bool,
+        links: dict[str, Any],
+    ) -> tuple[set[str], list[tuple[str, str, str]]]:
+        """Collect source-verified statistics for one unit with uncovered statistics."""
+        trusted: set[str] = set()
+        unit_errors: list[tuple[str, str, str]] = []
+
+        # 1. Manuscript source (independent).
+        ms_cache = self._ensure_manuscript()
+        for mid in _clean_id_list(links.get("manuscript_unit_ids")):
+            if mid in ms_cache:
+                trusted.update(ms_cache[mid])
+
+        # 2. SI source (independent, triggered only when si_unit_ids is non-empty).
+        si_links = _clean_id_list(links.get("si_unit_ids"))
+        if si_links:
+            si_cache = self._ensure_si()
+            for sid in si_links:
+                if sid in si_cache:
+                    trusted.update(si_cache[sid])
+
+        # 3. Comments source (independent, non-email units only).
+        if not is_email and self._ensure_comments():
+            mapped_idx, err_code, err_msg = self._comment_map_by_obj.get(
+                id(unit),
+                (None, "comment_mapping_unresolvable", "comment unit missing from comments mapping"),
+            )
+            if err_code is not None:
+                unit_errors.append((uid, "source_verification_error", f"{err_code}: {err_msg}"))
+            elif mapped_idx is not None:
+                trusted.update(self._comment_row_stats[mapped_idx])
+
+        return trusted, unit_errors
 
 
 def scan_text(
@@ -507,8 +968,8 @@ def main() -> int:
     parser.add_argument("--project-root", default="", help="Scan all units/*.json in a project")
     args = parser.parse_args()
 
-    _HARD = FABRICATION_CATEGORIES | {"overpromise"} | HARD_STYLE_CATEGORIES
-    all_hits: list[tuple[str, str, str]] = []  # (source, category, pattern)
+    _HARD = FABRICATION_CATEGORIES | {"overpromise"} | HARD_STYLE_CATEGORIES | {"source_verification_error"}
+    all_hits: list[tuple[str, str, str]] = []  # (source, category, pattern_or_detail)
     fatal_errors: list[str] = []
 
     if args.project_root:
@@ -516,9 +977,6 @@ def main() -> int:
         ledger, ledger_err = load_user_confirmations(root)
         if ledger_err is not None:
             fatal_errors.append(ledger_err)
-
-        ms_stat_cache = _load_source_stat_cache(root / "manuscript_units", "manuscript_units", fatal_errors, optional=True)
-        si_stat_cache = _load_source_stat_cache(root / "si_units", "si_units", fatal_errors, optional=True)
 
         if fatal_errors:
             print("RISK_CHECK: FAIL (hard risk detected)")
@@ -530,53 +988,48 @@ def main() -> int:
         if not units_dir.exists():
             print(f"RISK_CHECK: SKIP (no units dir: {units_dir})")
             return 0
-        loaded_units = []
-        comment_units = []
+
+        loaded_entries: list[tuple[Path, dict[str, Any], bool]] = []
+        comment_units: list[dict[str, Any]] = []
         for p, unit in iter_units(units_dir):
-            loaded_units.append(unit)
             is_email = unit.get("section") == "email" or "email" in str(unit.get("unit_id", "")).lower()
+            loaded_entries.append((p, unit, is_email))
             if not is_email:
                 comment_units.append(unit)
-            uid = unit.get("unit_id", p.name)
+
+        source_loader = _SourceTrustLoader(root, comment_units)
+
+        for p, unit, is_email in loaded_entries:
+            uid = str(unit.get("unit_id") or p.name)
             content = unit.get("content") if isinstance(unit.get("content"), dict) else {}
             links = unit.get("links") if isinstance(unit.get("links"), dict) else {}
 
             response_en = str(content.get("response_en", "") or "")
             revised_en = str(content.get("revised_excerpt_en", "") or "")
-            original_en = str(content.get("original_excerpt_en", "") or "")
             reviewer_comment_en = str(content.get("reviewer_comment_en", "") or "")
             reviewer_comment_zh = str(content.get("reviewer_comment_zh", "") or "")
             response_zh = str(content.get("response_zh", "") or "")
             revised_zh = str(content.get("revised_excerpt_zh", "") or "")
 
-            # Trusted statistics pool: current unit original_excerpt_en + reviewer_comment_en +
-            # linked manuscript_units + linked si_units + fingerprint-verified user_stat ledger entries.
-            trusted_stats: set[str] = set()
-            trusted_stats.update(_extract_stat_expressions(original_en))
-            trusted_stats.update(_extract_stat_expressions(reviewer_comment_en))
-            m_links = links.get("manuscript_unit_ids")
-            if isinstance(m_links, list):
-                for mid in m_links:
-                    if isinstance(mid, str) and mid in ms_stat_cache:
-                        trusted_stats.update(ms_stat_cache[mid])
-            s_links = links.get("si_unit_ids")
-            if isinstance(s_links, list):
-                for sid in s_links:
-                    if isinstance(sid, str) and sid in si_stat_cache:
-                        trusted_stats.update(si_stat_cache[sid])
-            for u_stat in get_valid_user_confirmed_stats(unit, ledger=ledger):
-                norm_st = _normalize_stat_expr(u_stat)
-                if norm_st:
-                    trusted_stats.add(norm_st)
-                trusted_stats.update(_extract_stat_expressions(u_stat))
+            # Trusted statistics pool: ledger user_stat plus source-verified DOCX units and comment.
+            user_stat_set = _build_user_stat_set(get_valid_user_confirmed_stats(unit, ledger=ledger))
+            trusted_stats: set[str] = set(user_stat_set)
 
-            cross_check_en = "\n".join(x for x in (original_en, reviewer_comment_en) if x)
+            if _has_uncovered_statistics(response_en, user_stat_set):
+                verified_stats, unit_source_errors = source_loader.collect_trusted_stats_for_unit(
+                    unit,
+                    uid,
+                    is_email=is_email,
+                    links=links,
+                )
+                trusted_stats.update(verified_stats)
+                all_hits.extend(unit_source_errors)
 
             # response_en: full scan including fabrication + hard style; verbatim reviewer quote allowed.
             for cat, pat in scan_text(
                 response_en,
                 skip_ai_style=is_email,
-                cross_check_text=cross_check_en,
+                cross_check_text="",
                 trusted_stats=trusted_stats,
                 reviewer_comment_text=reviewer_comment_en,
                 allow_reviewer_quote_exempt=not is_email,
@@ -611,6 +1064,9 @@ def main() -> int:
                     if cat not in FABRICATION_CATEGORIES:
                         all_hits.append((uid, cat, pat))
 
+        if source_loader.project_errors:
+            all_hits = source_loader.project_errors + all_hits
+
         # Structural repetition check across comment units only
         for cat, msg in _check_structural_repetition(comment_units):
             all_hits.append(("cross-unit", cat, msg))
@@ -643,7 +1099,10 @@ def main() -> int:
     if hard_hits:
         print("RISK_CHECK: FAIL (hard risk detected)")
         for source, category, pattern in hard_hits:
-            print(f"- [{source}] {category}: matched /{pattern}/")
+            if category == "source_verification_error":
+                print(f"- [{source}] {category}: {pattern}")
+            else:
+                print(f"- [{source}] {category}: matched /{pattern}/")
         if soft_hits:
             print("Additional warnings:")
             for source, category, pattern in soft_hits:
