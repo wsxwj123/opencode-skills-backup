@@ -1,5 +1,11 @@
 # Changelog - Reviewer Response SCI Skill
 
+## [2.31.2] - 2026-12-04
+
+1. `render_docx.py` 正式导出写盘前接入 `evaluate_project_risk`，硬风险返回 1 且零落盘。
+2. `build_full_package.py` 与 `risk_check.py` 支持表格核对，原始字节一致时纳入完整写法及 P 值列裸数值，不一致时输出降级提示。
+3. 同步更新 `SKILL.md` 与 `decision-rules.md`。
+
 ## [2.31.1] - 2026-12-04
 
 补修 2.31.0 统计量风险核对的信任边界缺陷。
