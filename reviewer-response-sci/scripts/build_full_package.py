@@ -714,13 +714,12 @@ def unit_json_relpath(unit_id: str, kind: str) -> str:
     return f"{folder}/{suffix}.json"
 
 
-def atomize_docx_units(docx_path: Path | bytes, out_dir: Path, prefix: str) -> list[dict[str, Any]]:
+def atomize_docx_units_in_memory(docx_path: Path | bytes, prefix: str) -> list[dict[str, Any]]:
     raw_rows = read_docx_paragraphs(docx_path)
     rows: list[dict[str, Any]] = []
     for r in raw_rows:
         rows.extend(split_row_by_inline_back_matter_headings(r))
     units: list[dict[str, Any]] = []
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     sections: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
@@ -874,8 +873,18 @@ def atomize_docx_units(docx_path: Path | bytes, out_dir: Path, prefix: str) -> l
                 },
             }
             units.append(unit)
-            (out_dir / f"{unit_no:04d}.json").write_text(json.dumps(unit, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    return units
+
+
+def atomize_docx_units(docx_path: Path | bytes, out_dir: Path, prefix: str) -> list[dict[str, Any]]:
+    units = atomize_docx_units_in_memory(docx_path, prefix)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for unit in units:
+        unit_no = int(unit["order"])
+        (out_dir / f"{unit_no:04d}.json").write_text(
+            json.dumps(unit, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
     return units
 
 
