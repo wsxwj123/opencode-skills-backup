@@ -1,6 +1,6 @@
 ---
 name: reviewer-response-sci
-version: 2.30.0
+version: 2.31.0
 description: 用于 SCI 审稿意见的逐条回复，适用于期刊大修或小修阶段。技能将审稿信拆解为原子化意见清单，逐条撰写回复，产出 HTML 格式回复包、可选正式 Word 回复信及主稿修改计划（manuscript_edit_plan.md），但不直接修改主稿正文。证据不足处统一标记待补，不予杜撰。触发词：审稿意见回复、回复审稿人、回复reviewer、response letter、回复信、rebuttal、逐条回复、Response to Reviewer、revise and resubmit、R&R、reviewer comments。路由说明：本技能仅产出回复包而不修改主稿，若需同时修改主稿并输出修订稿 docx，应使用 revise-sci；本技能针对已收到的审稿意见撰写回复，模拟生成审稿意见应使用 reviewer-simulator。
 ---
 
@@ -39,14 +39,13 @@ python "<技能>/scripts/session_journal.py" log --root <project_root> --note "<
   - 本技能**不修改主稿**、不生成 Word track-changes 修订稿；交付时必须提醒用户在 Word 改完主稿后回头校准回复信里的定位锚点与引用片段。
 
 ## 核心规则与写作纪律
-1. **真实性与边界**：严禁虚构实验、统计数据、图表或文献；证据缺失统一标 `Not provided by user`，无法匹配段落时设 `atomic_location.confidence = "low"` 并标 `status.excerpt_state = "needs_manual_revision"`，绝不编造定位。两类待定项默认由门禁拦截，**仅经用户明确确认留待后续补齐或手改后**，方可置 `status.user_confirmed_deferred: true` 或 `status.user_confirmed_manual: true` 解锁放行。
+1. **真实性与边界**。严禁虚构实验、统计数据、图表或文献。证据缺失统一标 `Not provided by user`，无法定位时设 `atomic_location.confidence = "low"` 且 `status.excerpt_state = "needs_manual_revision"`。两类待定项默认拦截，须先定稿内容，再由用户在终端运行 `state_manager.py record-exception` 交互登记至 `logs/user_confirmations.json`（改内容后指纹立即失效）。`manual` 不放行 `Not provided by user`，正式 Word 默认拦截待补项。
 2. **定位用稳定锚点**：`response_en` 指路用「章节名 + 小节 + 原文关键短句」（如 `in the Methods, the paragraph beginning 'Cells were cultured...'`），不写易漂移的硬行号或整段复制。
 3. **文献检索（串行、间隔 ≥1s）**：生命医学首选 PubMed CLI（`~/edirect/esearch`/`efetch`，带 `< /dev/null`；Windows 走 WSL 或改走 MCP），CS/AI/工程首选 paper-search MCP；主路无结果互为回退。**严禁** `tavily` / `websearch` / `openalex`（pyalex）及并行检索。
 4. **纯反驳合法态（`scripts/rebuttal_rules.py` 单一真源）**：仅当 `content.strategy` 精确命中封闭反驳集合（`Push back` / `Acknowledge` / `Respectfully disagree with evidence` / `Respectfully disagree` / `Rebuttal` / `No change`，大小写/空白规范化，**排除复合策略**）且 `revised_excerpt_en`/`zh` **双侧对称**为无修改词（`无`/`none`/`n/a`/`no change`/`not applicable`/`无需修改`/`无修改`）时，`final_content_gate.py` 豁免空 `modification_actions: []`，`strict_gate.py` 豁免空/null `manuscript_unit_id` 与 `manuscript_sentence_index`。单侧无修改或非反驳/复合策略填无修改词一律 FAIL。
 5. **AI 风格与去 AI 标点控制（唯一真源）**：
-   - **🔴 硬门禁（`risk_check.py` 命中即 FAIL 阻断）**：禁破折号（`—`/`——`/em-dash，连字符与数值 en-dash 除外）；禁 scare quotes（普通词/自造词加引号；豁免首次术语定义、逐字短引审稿人原话、HTML/代码属性引号）；禁装饰性解释冒号（`"Main revision: we added..."`；豁免比例 `2:1`/时间/列表引导/标题/图号）；清 AI 套话（`it is important to note that`/`notably`/`importantly`、`we greatly/sincerely/deeply appreciate`/`this is an excellent suggestion`、`in order to`/`we would like to point out that`/`as the reviewer rightly noted`、连续 ≥3 条同模板开头）。**外交缓冲豁免（Push back / Partial）**：允许每条至多一句无副词缓冲（如 `We thank the reviewer for this valuable comment.`），其后紧跟实质回应（见 `references/decision-rules.md` B/C 段）。
-   - **写作纪律**：禁比喻与连续 ≥3 句同框架排比。
-   - **⚠️ 软提示（`risk_check.py` 仅 WARN，不机械剁句）**：英文单句倾向 ≤30 词、少用逗号挂 `-ing` 分词；中文单句倾向 ≤50 字、从句 ≤2 层。
+   - **🔴 硬门禁（`risk_check.py` 命中即 FAIL，退出码 1）**。禁止虚构实验与未核验统计量（核对仅采信当前单元原文、已关联原稿与附件单元及账本 `user_stat`），禁止过度承诺（`overpromise`）。同时禁止中英文破折号（连字符与数值连接号除外）、强调引号（仅豁免紧邻前缀术语定义及回复正文中经审稿原文核实的原话短引，修订摘录不豁免）和解释性冒号（豁免比例、时间、URL、图号、表号与列表引导）。
+   - **⚠️ 软告警（`risk_check.py` 仅 WARN，退出码 0）**。包括五类 AI 套话（对冲、浮夸致谢、填充词、中英文禁词与连续 3 条同模板开头）、英文长句超 30 词、逗号挂 `-ing` 分词与中文长句超 50 字。外交缓冲允许 Push back 或 Partial 每条至多一句无副词致谢（见 `references/decision-rules.md` B/C 段），并避免比喻与连续排比。
 6. **门禁修复纪律**：禁建临时 `fix_*.py` 补丁脚本；失败直接改对应 `units/*.json` 重跑，上限 **3 轮**，超限停下向用户列出未解 unit ID。
 7. **特殊边界**：无意见审稿人仅出致谢邮件；审稿人意见矛盾时在双方 `notes_core_zh` 与 `manuscript_edit_plan.md` 标 `[CONFLICTING ADVICE]` 并据实说明取舍；非英文意见先译英文存 `reviewer_comment_en` 再从原语言直译中文并注 `source_language`；无标准章节标题时按段落拆为 `paragraph_block`；≥5 条意见命中同段时按 `Editor > R1 > R2 > R3` 合并并标 `[INTRA-PARAGRAPH CONFLICT]`。
 
@@ -99,7 +98,7 @@ python "<技能>/scripts/session_journal.py" log --root <project_root> --note "<
      [--output-docx <root>/Response_to_Reviewers.docx] [--internal-draft]
    ```
    管道自动串行执行 `preflight` → `build` → `strict_gate` → `final_content_gate` → `consistency_check` → `final_consistency_report` → `render_html` → `html_format_check` → `risk_check` → `citation_guard` → `citation_ref_tracker` → `state_sync`（及可选 `render_docx`）。
-   - 注意：`citation_guard` 与 `citation_ref_tracker` 在管道内为 advisory/WARN 级，须按 Stage 2 与 Stage 5 单独确认 `--fail-on-unverified` / `--fail-on-undefined`。
+   - `citation_guard` 与 `citation_ref_tracker` 在管道内默认告警，须按 Stage 2 与 Stage 5 另加 `--fail-on-unverified`、`--fail-on-undefined` 与 `--fail-on-gap` 核验。
 2. 运行字符级硬门禁（DoD RR16，仅扫作者写的 `response_en`/`response_zh`）：
    ```bash
    python3 scripts/proofread_response.py --project-root <root>
@@ -123,12 +122,12 @@ python "<技能>/scripts/session_journal.py" log --root <project_root> --note "<
 手工修改单个 `units/*.json` 后无需重建全包：保持 `index.json` 不变 → 运行 `scripts/render_from_atomic_json.py` 重渲 HTML → `scripts/state_manager.py sync --project-root <root>` → 必跑 `scripts/final_content_gate.py` 与 `scripts/html_format_check.py`（若导出 Word 则重跑 `scripts/render_docx.py`）。
 
 ## 常用脚本速查
-- `scripts/run_pipeline.py`：全链路总入口（支持 `--resume`、`--allow-placeholder`、`--output-docx`、`--internal-draft`、`--fail-on-conflict`、`--fail-on-gap`）。
-- `scripts/render_docx.py`：独立导出 `Response_to_Reviewers.docx`（默认隐藏内部策略标签并校验 `000_email.json` 已覆写；内部草稿可加 `--internal-draft` / `--allow-undrafted-email`）。
-- `scripts/rebuttal_rules.py`：纯反驳策略与无修改词封闭白名单（供 `final_content_gate.py` / `strict_gate.py` / `render_docx.py` 共用）。
+- `scripts/run_pipeline.py` 为全链路总入口，支持 `--resume`（两层签名 v3）、`--allow-placeholder`、`--output-docx`、`--internal-draft`、`--allow-deferred`、`--fail-on-conflict` 与 `--fail-on-gap`。
+- `scripts/render_docx.py` 负责导出 `Response_to_Reviewers.docx`，默认校验结构完整性、邮件覆写、全渲染字段与交叉引用。内部草稿预览须带 `--internal-draft` 配合 `--allow-undrafted-email`、`--allow-placeholder` 或 `--allow-deferred`。
+- `scripts/rebuttal_rules.py` 为纯反驳规则、交叉引用图解析、确认账本校验与项目结构校验共享模块。
 - `scripts/citation_ref_tracker.py`：交叉核验 `[N]`、`Ref #N` 与 `DOI:` 引文编号与登记表一致性（支持 `--fail-on-undefined` / `--fail-on-gap`）。
 - `scripts/citation_guard.py` / `scripts/citation_claim_check.py`：新增文献真实性、撤稿与摘要支撑度核验。
-- `scripts/state_manager.py`：`snapshot` / `rollback` / `sync` / `show` / `aggregate-edit-plan`。
+- `scripts/state_manager.py` 提供 `snapshot`、`rollback`、`sync`、`show`、`aggregate-edit-plan`、`record-exception` 与 `revoke-exception` 子命令。
 
 ## References（按需加载）
 - `references/decision-rules.md`：回复姿态、外交措辞、跨审稿人去重（A–E）及代偿抗辩/误读应对/文献软件兼容（F–H）。

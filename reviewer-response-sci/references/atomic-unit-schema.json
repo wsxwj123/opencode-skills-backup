@@ -103,7 +103,11 @@
           "description": "Rebuttal strategy decided in Step 1.7 strategy table; drives tone in Step 7 response authoring"
         },
         "figure_prompt": { "type": "string", "default": "", "description": "Structured figure revision prompt; empty if no figure change needed" },
-        "cross_ref": { "type": "string", "default": "", "description": "跨审稿人呼应去重：当本条意见与另一条已完整作答的意见问同一件事时，填被指向的 canonical 目标（如 'Reviewer 2, Comment 3'），response_en 用 'As noted in our response to Reviewer 2, Comment 3, ...' 交叉指过去，答一次即可；consistency_check 据此免除本 unit 的落点重复要求（落点由 canonical unit 承载）。目标必须真实存在：写 unit_id（如 'u-1'）或 'Reviewer N, Comment M'（按 reviewer+comment_number 匹配）；指不到任何 unit 或指向自己 = 不豁免，照常按无落点判 FAIL。空=非呼应条目，照常要求本 unit 自带落点。" },
+        "cross_ref": {
+          "type": "string",
+          "default": "",
+          "description": "跨审稿人呼应去重目标，支持 unit_id 或审稿人编号与意见编号格式。仅允许单跳指向内容完整且自带修订落点的规范条目，禁止自指、环路、传递链、空目标及非反驳单元指向纯反驳目标。空值表示非呼应条目，须由本单元自带修改落点。"
+        },
         "notes_core_zh": { "type": "array", "items": { "type": "string" }, "description": "Core modification notes (marked 🔴)" },
         "notes_support_zh": { "type": "array", "items": { "type": "string" }, "description": "Support modification notes (marked 🟡)" },
         "evidence": {
@@ -140,21 +144,12 @@
     },
     "status": {
       "type": "object",
+      "description": "单元处理状态。待补与手改确认已取消单元内布尔字段，改由终端运行 state_manager.py record-exception 写入独立账本 logs/user_confirmations.json 并绑定内容指纹。",
       "required": ["response_state", "excerpt_state", "notes_state"],
       "properties": {
         "response_state": { "type": "string", "enum": ["draft", "final"] },
         "excerpt_state": { "type": "string", "enum": ["draft", "final", "missing", "needs_manual_revision"] },
-        "notes_state": { "type": "string", "enum": ["draft", "final"] },
-        "user_confirmed_deferred": {
-          "type": "boolean",
-          "default": false,
-          "description": "Explicit unlock for 'Not provided by user' placeholders; set to true ONLY after explicit user confirmation to defer missing data/text, never automatically by AI."
-        },
-        "user_confirmed_manual": {
-          "type": "boolean",
-          "default": false,
-          "description": "Explicit unlock for excerpt_state='needs_manual_revision' (and missing atomic_location); set to true ONLY after explicit user confirmation for manual manuscript revision, never automatically by AI."
-        }
+        "notes_state": { "type": "string", "enum": ["draft", "final"] }
       }
     }
   }

@@ -1,5 +1,16 @@
 # Changelog - Reviewer Response SCI Skill
 
+## [2.31.0] - 2026-12-04
+
+修复 2.30.0 复查发现的六类门禁与契约缺陷。
+
+1. 独立确认账本。取消单元布尔解锁字段，在 `state_manager.py` 新增纯终端交互命令 `record-exception` 与 `revoke-exception`。确认记录按内容指纹绑定至 `logs/user_confirmations.json`，并追加写入 `logs/USER_CONFIRMATION_AUDIT.log`。账本损坏时全部门禁与渲染脚本拒绝放行。
+2. 交叉引用图解析。将解析逻辑收敛至 `rebuttal_rules.py` 的纯函数 `resolve_cross_ref_target`，删除 `consistency_check.py` 中的重复实现。统一拦截自指、二元环、多元环、入环路径、传递链、空目标与非反驳指向纯反驳目标。
+3. 风险检查收紧。审稿人原话引用豁免改为要求同句明确归因且短语见于审稿原文，修订摘录段不予豁免。统计量核对剔除模型自写修订与证据字段，仅采信当前单元原文、关联原稿与附件单元及账本 `user_stat`。修复中文三禁标点误跳过，将 `overpromise` 升为硬门禁，五类 AI 套话维持告警。
+4. 渲染门禁与两层恢复签名。抽取 `validate_project_structure` 供 `render_docx.py` 与 `render_from_atomic_json.py` 共用，补齐缺失邮件、旧默认模板、全渲染字段占位符与无效交叉引用拦截。草稿开关须配合 `--internal-draft` 使用，并输出顶部草稿横幅。`run_pipeline.py` 升级为两层恢复签名，单元或导出参数变动时保留上游构建并重跑全部下游门禁。
+5. 旧版语义哈希兼容。在 `build_full_package.py` 新增支持 BOM 与换行归一的 `extract_semantic_email`，恢复 2.29.1 旧项目语义哈希兼容。
+6. 文档与清单对齐。同步更新 `SKILL.md`、`atomic-unit-schema.json`、`decision-rules.md`、`round22-identity-protocol.md` 与 `dod_checklist.json`（补齐 RR1 与 RR13 引文失败开关并统一 RR5 分级）。
+
 ## [2.30.0] - 2026-11-30
 
 option3-streamline P0 止血修通 + P1 精简重构：①新增单一真源模块 `scripts/rebuttal_rules.py`（封闭精确集合匹配 + 字符串类型守卫），统一 `final_content_gate.py` 与 `strict_gate.py` 纯反驳放行口径（精确反驳策略 + 中英双侧无修改词豁免空 `modification_actions` 与空 `atomic_location`，严拒复合策略与单侧无修改不一致，坏 JSON 稳定 exit 1 无 Traceback）；②`build_full_package.py` 在 `project_state.json` 顶层写入 `incoming_email_sha256`（不改动 `000_email.json` 与 round22 语义哈希），损坏 DOCX 稳定 exit 2；③`render_docx.py` 默认隐藏 `[Push back]`/`[Partial]` 等内部策略标签（仅 `--internal-draft` 显示）并默认 fail-closed 拦截未覆写的 `000_email.json`（支持 `--allow-undrafted-email` 与历史项目两级回退），`run_pipeline.py` 支持可选 `--output-docx`/`--internal-draft` 并原样传播失败码；④`citation_ref_tracker.py` 原生兼容 `[N]`、`Ref #N` 与 `DOI:` 识别去重及未登记 DOI 报告；⑤修复 `references/dod_checklist.json` RR2 断链为 `scripts/citation_claim_check.py`；⑥文档瘦身：外置 round22 底层协议至 `references/round22-identity-protocol.md`，删除 3 份废弃旧 HTML 模板参考文档，`SKILL.md` 压至 ≤20 KB 并收敛为 5 阶段主线与 4 硬检查点（接通 `decision-rules.md` F/G/H 与 `render_docx.py`，修复错位行）。

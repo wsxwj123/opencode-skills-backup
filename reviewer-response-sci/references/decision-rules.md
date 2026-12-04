@@ -50,7 +50,7 @@
 **③ 把审稿人自己的话引回来 reframe**（用他的措辞，导向你的结论）：
 - 审稿人说 "the mechanism is unclear" → "We agree the mechanism deserves clarity. To make it explicit, we have added ... "（认领"unclear"，用"make it explicit"回应）
 - 审稿人说 "the sample looks small" → "The reviewer notes the sample size. We now report a power analysis showing ... is sufficient for the primary endpoint."（把"small"转成"我们已用 power analysis 证明够用"）
-- 引用审稿人原话时用引号短引一句（属"逐字引用审稿人"豁免，不算 scare quote），紧接给证据，别复述一整段。
+- 引用审稿人原话时用引号短引，仅在同句含明确审稿人或编辑归因且引号短语见于审稿原文时豁免。修订摘录段不享受该豁免，引用后紧接给出证据，避免复述整段。
 
 **尺度**：以上缓冲/让步/reframe **每条至多一句**，其后必须紧跟实质回应或证据；连续 ≥3 条用同一句开头即触发去 AI 结构重复告警。缓冲不是目的，是让实质回应被听进去的润滑。
 
@@ -60,7 +60,7 @@
 2. 其余同问的 unit：`content.cross_ref` 填 canonical 目标（如 `"Reviewer 2, Comment 3"`），`response_en` 用交叉指引句，答案不重复展开：
    - "As we detail in our response to Reviewer 2 (Comment 3), we have added ... . In brief, ..."（指过去 + 一句摘要）
    - "This point overlaps with Reviewer 1's Comment 2; please see our full response there. Here we note that ..."（承认重叠 + 指向 + 本条补一句差异）
-3. 交叉指引的 unit **不必自带落点**——`consistency_check.py` 把 `cross_ref` 解析到真实存在的 canonical unit 后即免除本 unit 的落点重复要求（落点由 canonical unit 承载）。canonical unit 仍须落点齐全。**填的目标必须真实存在**（`"u-1"` 式 unit_id，或 `"Reviewer 2, Comment 3"` 式描述——按 reviewer+comment_number 对得上）：指不到任何 unit 或指向自己一律不豁免，照常按无落点判 FAIL。
+3. 交叉指引的单元无需重复填写本条落点，落点由规范目标承载。所指目标须真实存在且本身未再设置交叉引用，同时具备完整回复正文与有效修订落点。自指、二元或多元环路、入环路径、传递链、空目标、含占位符目标及非反驳单元指向纯反驳目标均不予豁免，一律按无效交叉引用拦截。
 4. 若两条虽相关但诉求有细微差别，canonical 答主体，呼应 unit 补那一句差别，别硬合并成"完全一样"。
 
 ## E. 风险红线

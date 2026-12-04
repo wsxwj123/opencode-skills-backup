@@ -10,7 +10,7 @@
           "id": "RR1",
           "name": "引文对应",
           "check": "引文 [N] 与参考列表一一对应（无孤儿、无缺号、编号连续）",
-          "script": "python scripts/citation_ref_tracker.py --project-root ."
+          "script": "python scripts/citation_ref_tracker.py --project-root . --fail-on-undefined --fail-on-gap"
         },
         {
           "id": "RR2",
@@ -32,7 +32,7 @@
         {
           "id": "RR5",
           "name": "去AI",
-          "check": "硬项：无 AI 套话禁词（空致谢/对冲/填充/模板重复）、去AI必禁三项 无 scare quotes/无解释性冒号/无破折号（—/——，禁止使用，risk_check.py 命中即 FAIL/pipeline-blocking）。软项(WARN 非阻断,别机械削平)：英文长句/-ing 分词、中文长句/嵌套按语感处理,明显堆砌才改",
+          "check": "硬阻断项包括虚构实验、虚构统计、过度承诺 overpromise、破折号、强调引号与解释性冒号（risk_check.py 命中返回 1），软告警项包括五类 AI 套话（对冲、空致谢、填充、禁词与模板重复）以及长句与分词（仅输出 WARN 返回 0）。",
           "script": "python scripts/risk_check.py --project-root ."
         },
         {
@@ -76,7 +76,7 @@
           "id": "RR13",
           "name": "各gate全通",
           "check": "各独立 gate 退出码均为 0（strict_gate / final_content_gate / consistency_check / risk_check / citation_guard / citation_ref_tracker 全通；精确纯反驳且中英对称无修改由 rebuttal_rules.py 统一放行）。citation_guard 这一段**联网**跑且带 --fail-on-unverified（与 RR2 同口径）：绝不加 --offline，离线跳过联网核验、编造的 DOI+PMID 照样过；不带 --fail-on-unverified 则验不过只是 WARN、退出码仍为 0，这一项等于没查。网络不通 → 条目验不过 → 非 0 退出，那是「没验成」，必须当 fail，不得当通过。",
-          "script": "python scripts/strict_gate.py --project-root . && python scripts/final_content_gate.py --project-root . && python scripts/consistency_check.py --project-root . && python scripts/risk_check.py --project-root . && python scripts/citation_guard.py --project-root . --fail-on-unverified && python scripts/citation_ref_tracker.py --project-root ."
+          "script": "python scripts/strict_gate.py --project-root . && python scripts/final_content_gate.py --project-root . && python scripts/consistency_check.py --project-root . && python scripts/risk_check.py --project-root . && python scripts/citation_guard.py --project-root . --fail-on-unverified && python scripts/citation_ref_tracker.py --project-root . --fail-on-undefined --fail-on-gap"
         },
         {
           "id": "RR14",
