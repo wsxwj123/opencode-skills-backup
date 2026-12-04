@@ -488,8 +488,7 @@ def main() -> int:
                     snapshot["files"].append({"path": str(p.resolve()), "missing": True})
 
             snapshot_path = project_root / "logs" / "version_snapshot.json"
-            snapshot_path.parent.mkdir(parents=True, exist_ok=True)
-            snapshot_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+            _save_checkpoint(snapshot_path, snapshot)
             print("VERSION_SNAPSHOT:", snapshot_path)
     except OSError as exc:
         sys.stderr.write(f"PIPELINE_ERROR: write_failed ({exc})\n")

@@ -344,6 +344,10 @@ def _phrase_in_reviewer_comment(inner: str, reviewer_comment_text: str, *, is_zh
     if not cleaned:
         return False
     if is_zh:
+        zh_chars = _CJK_RE.findall(cleaned)
+        en_words = _EN_WORD_RE.findall(cleaned)
+        if len(zh_chars) < 2 and len(en_words) < 2:
+            return False
         norm_phrase = re.sub(r"\s+", "", cleaned)
         norm_src = re.sub(r"\s+", "", reviewer_comment_text)
         return bool(norm_phrase) and norm_phrase.lower() in norm_src.lower()
@@ -378,7 +382,7 @@ def _is_reviewer_quote_context(
 
     prefix_raw = text[max(0, match.start() - 180) : match.start()]
     prefix_safe = _ABBREV_DOT_RE.sub(r"\1<DOT>", prefix_raw)
-    sent_parts = re.split(r"(?<=[.!?。！？；])\s+|\n", prefix_safe)
+    sent_parts = re.split(r"(?<=[.!?])\s+|(?<=[。！？；])\s*|\n", prefix_safe)
     same_sent_prefix = (sent_parts[-1] if sent_parts else prefix_safe).replace("<DOT>", ".")
 
     suffix_raw = text[match.end() : min(len(text), match.end() + 120)]
