@@ -15,12 +15,39 @@ except Exception:
 
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 VALID_VERDICTS = {"pass", "fail", "na"}
+GATE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
+def _validate_gate_name(gate: str) -> bool:
+    if not isinstance(gate, str) or not gate:
+        return False
+    if "/" in gate or "\\" in gate or ".." in gate or ":" in gate or gate.endswith("."):
+        return False
+    if not GATE_ID_RE.fullmatch(gate):
+        return False
+    upper_full = gate.upper()
+    first_stem = gate.split(".", 1)[0].upper()
+    if upper_full in WINDOWS_RESERVED_NAMES or first_stem in WINDOWS_RESERVED_NAMES:
+        return False
+    return True
 
 
 def _load_json(path: str) -> Any:
@@ -76,6 +103,10 @@ def _load_gate_expected_ids(checklist_path: str, gate: str) -> list[str]:
 
 def cmd_pack(args: argparse.Namespace) -> int:
     """包装 delegate_review.py pack 生成任务包并落盘到 <workdir>/.review_pack_<gate>.md"""
+    if not _validate_gate_name(args.gate):
+        sys.stderr.write(f"[refute_verifier] gate 名称非法: {args.gate}\n")
+        return 2
+
     _load_gate_expected_ids(args.checklist, args.gate)
 
     if not args.files:
@@ -128,12 +159,21 @@ def cmd_pack(args: argparse.Namespace) -> int:
             sys.stderr.write(res.stderr)
         return res.returncode
 
-    if "/" in args.gate or "\\" in args.gate or ".." in args.gate:
-        sys.stderr.write(f"[refute_verifier] gate 名称非法（含路径字符）: {args.gate}\n")
-        return 2
-
     pack_path = workdir / f".review_pack_{args.gate}.md"
     return_path = workdir / f".review_return_{args.gate}.json"
+    if os.path.lexists(str(return_path)):
+        if return_path.is_dir() and not return_path.is_symlink():
+            sys.stderr.write(
+                f"[refute_verifier] 无法清理旧返回路径（指向目录）: {return_path}\n"
+            )
+            return 2
+        try:
+            return_path.unlink()
+        except OSError as exc:
+            sys.stderr.write(
+                f"[refute_verifier] 清理旧返回文件失败 {return_path}: {exc}\n"
+            )
+            return 2
     try:
         pack_path.write_text(res.stdout, encoding="utf-8")
     except OSError as exc:
@@ -149,6 +189,9 @@ def cmd_pack(args: argparse.Namespace) -> int:
 
 def cmd_verify(args: argparse.Namespace) -> int:
     """校验反向验证子代理返回。"""
+    if not _validate_gate_name(args.gate):
+        sys.stderr.write(f"[refute_verifier] gate 名称非法: {args.gate}\n")
+        return 2
     expected_ids = _load_gate_expected_ids(args.checklist, args.gate)
 
     return_path = args.return_path
