@@ -23,6 +23,7 @@
   - **COI / Funding / Acks**：COI 主动声明；无经费写 `"This work received no specific external funding"`；Acks 覆非作者贡献/技术平台/资源来源/讨论致谢（无则写 N/A，不放 Funding）。
   - **期刊适配**：Cell 系 3–5 条 Highlights（≤85 字符，`wc -L` 核）+ GA；Nature 系 One-sentence summary（~150 字符）+ DAS。
   - **Source Data `.xlsx`**（Nature/Cell 强制）：每主图分图一 sheet（`Figure 1A`），含全部重复原始数据点且与图数值严格一致。
+  - **推荐审稿人邮箱红线**：严禁凭记忆或猜测伪造推荐审稿人邮箱，邮箱须由用户提供或经公开主页与已核验论文通讯信息核实。用户暂未提供某位审稿人邮箱时，在 Cover Letter 对应位置填入 `Email to be supplied by corresponding author`，并在投稿包交付说明中列出待补邮箱清单。
 - **终审 DoD**：委托 1 次独立子代理核 `dod_checklist.json` 的 `submission-pack-dod`（SP1–SP4）。
 
 ## 3. Cover Letter 规范（首投信，≤1 页）

@@ -1,5 +1,14 @@
 # Changelog - General SCI Writing Skill
 
+## [2.41.0] - 2026-12-06
+
+第三十一轮（gsw-repair，全流程门禁与导表脚本修复，版本 2.41.0）：
+1. **节门禁两阶段三态**：`scripts/section_gate.py` 校验 `manuscripts/` 位置、非派生稿与 `storyline.json` 主干归属；空文件短路跳过文风检查，非空阻断三禁标点、AI 禁词与非 Methods 列点（Methods 列表豁免加回 15 分）；检查通过写 `gate_passed` 并清旧返回，盲检后 `--finalize` 签发 `reviewed` 并写审计日志（失败回滚标记）；提供指纹绑定的 `--manual-release` 出口。
+2. **写前闸门与承重核证**：`scripts/prewrite_gate.py` 按六步核验上一节指纹与阶段，旧标记判 `legacy_marker`，`--allow-manual-review` 仅限 `review_pending`；`scripts/state_manager.py` 排除 `load_bearing_claims` 保留键，并在 `write-cycle --finalize` 与 `section_gate.py`、`prewrite_gate.py` 共享承重引文核证硬拦截。
+3. **盲检与反向验证恢复**：`references/dod_checklist.json` 将 `section-dod` 精简为 10 条纯内容项并新增 8 条 `manuscript-dod`；取消 6 次子代理硬顶，恢复每节 1 次盲检、全稿 1 次跨节盲检、Stage 6 第 2 层独立检测与三份逐字极性模板；`scripts/refute_verifier.py` 收紧 `--gate` 校验并在 `pack` 前清理旧返回文件。
+4. **防编造与帮助分支**：补回检索工具不可用明告与禁编文献或 DOI 规则、严禁伪造审稿人邮箱及 `Email to be supplied by corresponding author` 占位规则；`scripts/env_preflight.py` 顶部补 `-h`/`--help` 纯文本早返回分支。
+5. **导表脚本修复**：`scripts/data_table_importer.py` 标题改冒号并去捏造结论句；落地疑似统计列拦截与 `ignored_columns`（G1-A）、同面板指标冲突拦截与 `n_by_group` 四态渲染（G2-A），以及先写输出再对四个状态文件快照登记并失败全回滚（G3-A）。
+
 ## [2.40.0] - 2026-12-02
 
 第三十轮（table-si-fix，导表脚本 `scripts/data_table_importer.py` 修复会生成错误内容的缺陷，版本 2.40.0）：

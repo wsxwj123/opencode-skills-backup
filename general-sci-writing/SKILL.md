@@ -1,6 +1,6 @@
 ---
 name: general-sci-writing
-version: 2.40.0
+version: 2.41.0
 description: 用于从零撰写符合 Nature/Science/Cell 标准的 SCI 原始研究论文（Article 类型），适用于多学科。用户提供研究数据、统计表格、实验图或初稿，本技能以 7 阶段管道推进：初始化与定调、故事线与图集、文献检索与核验、数据导入/识图/统计/缩写、逐节撰写与摘要、全稿质控与合规门禁、投稿包与导出，全程执行反 AI 腔约束与文献真实性核验，不杜撰数据与参考文献。触发词：写论文、SCI论文、学术写作、科研写作、研究论文、学术投稿、投稿、write SCI paper、academic writing、draft paper、manuscript writing。路由说明：正式模拟审稿转 reviewer-simulator；退稿/返修同步改稿产修订 docx 转 revise-sci；仅撰写正式回复包转 reviewer-response-sci；整稿纯语言润色与目标刊风格对齐转 polish-sci；文献综述转 review-writing；SCI 转中文学位论文转 sci2doc。
 license: Proprietary
 ---
@@ -20,7 +20,7 @@ license: Proprietary
 
 ## 🔴 P0 红线（动笔前逐条核对）
 
-1. **不编造文献**：每条来自检索原结果（生命科学 PubMed CLI；CS/AI paper-search MCP；**禁** `tavily`/`websearch`/`openalex` 检索），带 `source_provider`+`source_id` 并过 `citation_guard.py`；承重机制/实验论点须引 Original Articles。
+1. **不编造文献**：每条来自检索原结果（生命科学 PubMed CLI；CS/AI paper-search MCP；**禁** `tavily`/`websearch`/`openalex` 检索），带 `source_provider`+`source_id` 并过 `citation_guard.py`；承重机制/实验论点须引 Original Articles。检索工具不可用或无返回时（含 Windows 下 edirect CLI 或 paper-search MCP），须停下明告用户，禁止假装已检索或凭记忆编造文献标题、PMID 与 DOI。
 2. **不像素定量**：识图只读已印出符号信息（分组/轴/星号/P 值）；禁像素估强度、阳性率、数散点、病理判读；已有统计表优先用 `scripts/data_table_importer.py` 直接导入。
 3. **不编数据**：缺核心定量（P 值/关键 n/效应量）立即停写并出数据收集表，禁 `"XX%"` 占位。
 4. **不改派生稿**：修改只动 `manuscripts/*.md` 原子源文件（一节一文件），严禁手改 `Full_Manuscript.md` / `*.docx`。
@@ -29,7 +29,8 @@ license: Proprietary
 7. **引用与排版**：正文一律 `[n]`，节末附 Vancouver 列表；化学式与统计符使用上下标与斜体（见 `references/writing-templates.md`）。
 8. **期刊上限与占位清零**：提纲须在 `target_journal` 字数上限内；合并前 `CITE_PENDING`/`DATA_PENDING`/`REF_DROPPED` 必须清零。
 9. **状态持久化门禁**：写前 `write-cycle --section` 加载局部上下文并 `Read` 指定 references，写后带 `--finalize --refs-confirmed` 收口（缺则 exit 2）。
-10. **子代理配额封顶（硬顶 ≤6 次）**：Stage 1–4 为 `0` 次；Stage 5 默认主会话直写（长节按需备料/盲写与关键节盲检共 `0–4` 次，非关键节走 `scripts/section_gate.py` 确定性签发 `.review_pass/`）；Stage 6 仅 `1` 次聚合核实（`scripts/refute_verifier.py`）；Stage 7 仅 `1` 次投稿包盲检。
+10. **每节盲检与全稿跨节盲检**：备料与写作默认主会话直写，不强制派子代理。每节过 `section_gate.py` 检查模式后，固定派 1 个独立子代理执行 1 次 `section-dod` 盲检，再跑 `--finalize` 签发通过标记。Stage 6 全稿固定 1 次跨节盲检（`manuscript-dod`），Stage 7 执行 1 次 `submission-pack-dod` 盲检。不通过修改后最多复查 1 次，仍不通过交用户裁决。严禁模型未经用户当轮明确指令擅自调用 `--manual-release` 或 `--allow-manual-review`。
+11. **不伪造审稿人邮箱**：邮箱须由用户提供或经公开主页与已核验论文核实，严禁编造；未提供时填 `Email to be supplied by corresponding author`。
 
 ## 🚀 7 阶段主线（进阶段前必 Read 对应文件）
 
@@ -39,9 +40,9 @@ license: Proprietary
 | **Stage 2 故事线与图集** | `/storyline`（体裁确认、期刊约束、引用密度、3 titles、确认后 `SIGNOFF_CMD` 落锁）；`/figure-plan` | `references/workflow-writing.md` (Stage 2) |
 | **Stage 3 文献检索与核验** | `/literature` → `citation_guard.py --require-mcp --write-back` → 小节矩阵与连续重编号 | `references/workflow-writing.md` (Stage 3) + `citation-policy.md` |
 | **Stage 4 导表/识图/统计/缩写** | `/import-table`（`scripts/data_table_importer.py`）、`/figure`（`add-figure`）、`/stat-helper`（`add-stat-method`）、`add-abbreviation` | `references/workflow-writing.md` (Stage 4) + `data-figure-config.md` |
-| **Stage 5 逐节撰写与摘要** | `/write`（`write-cycle`→`prewrite_gate`→`figure_analysis_gate`→`citation_claim_check`→主会话直写或按需 `delegate_write`→节末确认：关键节 `section-dod` 盲检 / 非关键节 `section_gate.py` 确定性收口→`--finalize`）；全文完写 `/abstract` | `references/workflow-writing.md` (Stage 5) + `writing-templates.md` + `anti-ai-protocol.md` + `dod_checklist.json` |
-| **Stage 6 全稿质控与合规** | `/check`（字数/引文/联网 `citation_guard`/`style_checker`/`proofread`/占位/缩写/跨节对账 + 三静态锚单次核查 `scripts/refute_verifier.py pack/verify --workdir .state/check`）；`/compliance-check` | `references/workflow-writing.md` (Stage 6) + `submission-and-compliance.md` |
-| **Stage 7 投稿包与导出** | `/submission-pack`（Cover Letter+Aims & Scope/Statements/Keywords/Source Data + 1 次 `submission-pack-dod`）、可选 `/presubmission-inquiry`、`/merge`、`/export_bib` | `references/workflow-writing.md` (Stage 7) + `submission-and-compliance.md` |
+| **Stage 5 逐节撰写与摘要** | `/write`（`write-cycle`→`prewrite_gate`→`figure_analysis_gate`→`citation_claim_check`→主会话直写或按需 `delegate_write`→`git_checkpoint.py commit`→`section_gate.py` 检查模式→每节 1 次 `section-dod` 独立盲检→`section_gate.py --finalize`→`write-cycle --finalize --refs-confirmed`）；全文完写 `/abstract` | `references/workflow-writing.md` (Stage 5) + `writing-templates.md` + `anti-ai-protocol.md` + `dod_checklist.json` |
+| **Stage 6 全稿质控与合规** | `/check`（字数/引文/联网 `citation_guard`/`style_checker`/`proofread`/占位/缩写/跨节对账 + 三静态锚第 2 层独立检测与第 3 层 `scripts/refute_verifier.py pack/verify --workdir .state/check` + 全稿 1 次 `manuscript-dod` 跨节盲检）；`/compliance-check` | `references/workflow-writing.md` (Stage 6) + `submission-and-compliance.md` |
+| **Stage 7 投稿包与导出** | `/submission-pack`（Cover Letter 含 Aims & Scope 与审稿人邮箱防伪造规则、Statements/Keywords/Source Data + 1 次 `submission-pack-dod`）、可选 `/presubmission-inquiry`、`/merge`、`/export_bib` | `references/workflow-writing.md` (Stage 7) + `submission-and-compliance.md` |
 
 **外部专业技能路由**：模拟审稿→`reviewer-simulator`；退稿改稿产修订 docx→`revise-sci`；仅正式回复包→`reviewer-response-sci`；整稿润色与期刊风格对齐→`polish-sci`；综述→`review-writing`；学位论文→`sci2doc`。
 

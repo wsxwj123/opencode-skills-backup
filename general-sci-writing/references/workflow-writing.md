@@ -1,18 +1,18 @@
 # 7 阶段主线工作流与执行细则 (workflow-writing)
 
-> 统一承载全流程 7 阶段主线，执行任意阶段前先 `Read` 对应小节。全稿严格执行 **≤6 次子代理硬顶配额账本**。
+> 统一承载全流程 7 阶段主线，执行前先 `Read` 对应小节。取消子代理次数硬顶，实行每节盲检与全稿跨节盲检。
 
-## 全稿子代理配额账本（硬顶 ≤6 次）
+## 盲检与子代理分工
 
-| 阶段 | 默认执行方式 | 子代理配额 |
+| 阶段 | 执行方式 | 独立子代理规则 |
 |---|---|---|
-| Stage 1–4（初始化/故事线/检索/导表识图统计缩写） | 主会话直接执行 + 确定性脚本 | `0` 次 |
-| Stage 5（逐节撰写与摘要） | 默认主会话直写 + 确定性门禁；仅复杂 Results/Discussion 长节按需启用备料/盲写 + 关键节盲检 | `0–4` 次（写/备料 `0–2` + `section-dod` 盲检 `1–2`） |
-| Stage 6（全稿质控 `/check`） | 主会话读三静态锚合成单份清单 → 派 **1 次**独立核实（`refute_verifier.py --workdir .state/check`） | `1` 次 |
-| Stage 7（投稿包终审） | 派 **1 次**独立盲检（`submission-pack-dod`） | `1` 次 |
-| **全稿合计** | — | **`2–6` 次（硬顶 `≤6` 次）** |
+| Stage 1 至 4 | 主会话执行并跑确定性脚本 | 不派子代理 |
+| Stage 5 | 备料与写作不强制派子代理；每节过 `section_gate.py` 后独立盲检 | 每节 1 次 `section-dod`（10 项），不通过修改后最多复查 1 次，仍不通过交用户裁决 |
+| Stage 6 | 确定性脚本 + 三静态锚两层核查 + 全稿跨节盲检 | 第 2 层独立检测 + 第 3 层反向核实 + 全稿 1 次跨节盲检（`manuscript-dod` 8 项，最多复查 1 次） |
+| Stage 7 | 投稿包产出后独立盲检 | 1 次 `submission-pack-dod` 盲检 |
 
-*(若环境无法派出独立子代理，严禁自问自答冒充盲检，须提示用户亲自复核对应项。)*
+- 环境无法派出独立子代理时，严禁主会话冒充盲检或检测，须明告用户人工复核。
+- 严禁模型未经用户当轮明确指令擅自调用 `--manual-release` 或 `--allow-manual-review`，理由须引用用户原话。
 
 ---
 
@@ -48,7 +48,7 @@
 ## Stage 3：文献检索与核验 (`/literature`)
 
 先 `Read references/citation-policy.md`：
-1. 生命科学首选 PubMed CLI，CS/AI/预印本首选 paper-search MCP；禁 `tavily`/`websearch`/`openalex` 检索；串行间隔 ≥1s。
+1. 生命科学首选 PubMed CLI，CS/AI/预印本首选 paper-search MCP；禁 `tavily`/`websearch`/`openalex` 检索；串行间隔 ≥1s。检索工具不可用或无返回时（含 Windows 下 edirect CLI 或 paper-search MCP），必须停下并明确告知用户，禁止假装已检索或凭记忆编造文献标题、PMID 或 DOI。
 2. 必跑 `python scripts/citation_guard.py --index literature_index.json --mcp-cache mcp_literature_cache.json --require-mcp --write-back --report citation_guard_report.json --manual-review manual_review_queue.json`，须 `ok=true` 且人工队列清空；最多 2 轮仍无法核实则置 `status=dropped` 并正文留 `<!-- [REF_DROPPED: 原标题] -->`。
 3. 按小节级 `section_id` 写入 `literature_matrix.json` 并全局重编号 `1..N`；展示矩阵待确认并提醒用户随机抽验 2–3 篇 PMID/DOI。
 
@@ -73,17 +73,18 @@
 
 1. **加载与硬门禁**：
    - `python scripts/state_manager.py write-cycle --section [section_id] --token-budget 6000 --tail-lines 80`（续写加 `--include-draft`）。
-   - `python scripts/prewrite_gate.py --section [section_id] --root .`（非 0 禁写）。
+   - `python scripts/prewrite_gate.py --section [section_id] --root .`（校验上一节完成、带指纹盲检通过标记、上一节承重引文核证、故事线、占位清零与缩略词一致，非 0 禁写）。
    - `python scripts/figure_analysis_gate.py --section [section_id] --root .`；有图节过门后显式 `Read figure_analysis/figure_{N}.md`。
-2. **引文核证脚手架**：核对承重论点与账本原样 `abstract`，落盘 `claim_evidence.json` 并跑 `CITATION_CHECK_CMD`（利用 `ref_evidence_cache.json` 跨节复用，仅对新承重组合逐条向用户确认）。
-3. **撰写方式（守配额）**：
+2. **引文核证脚手架**：核对承重论点与账本原样 `abstract`，落盘 `claim_evidence.json` 并跑 `CITATION_CHECK_CMD`（利用 `ref_evidence_cache.json` 跨节复用，仅对新承重组合逐条向用户确认）。该核证已接入 `section_gate.py`、`state_manager.py write-cycle --finalize` 与 `prewrite_gate.py` 三处脚本级硬拦截，默认主会话直写路径无法绕过未确认或矛盾的承重引文。
+3. **撰写方式（备料与写作不强制派子代理）**：
    - **默认主会话直写**至原子文件 `manuscripts/{Chapter}_{SectionID}_{Keyword}.md`，附 Vancouver 列表、Figure Legends 与 SI 闭环。
-   - **复杂长节按需委派（配额 0–2 次）**：`delegate_write.py pack-prep` / `pack-write`（用 `PREP_PROMPT`/`WRITER_PROMPT`，输出 `[@key]`）→ `verify-write` → `new_refs` 过 `citation_guard --require-mcp` → `state_manager.py resolve-keys --file <节文件> --root . --in-place`。
-4. **节末确认、落盘草稿检查点与逐节收口门禁（关键节盲检配额 1–2 次 + 非关键节确定性签发）**：
-   - 展示字数、引用数、figure、新缩写、占位符待确认，禁连续自动写多节；确认初稿落盘后**先打草稿检查点** `git_checkpoint.py commit [Project_Root] "[gsw] section <section_id> draft"`（满足盲检项 `G16` 要求的 commit 递增前置；无 git 环境则先 `snapshot`）。
-   - **关键节**（核心 Results / Discussion）：委托独立子代理跑 `delegate_review.py pack/verify --checklist "[DOD_CHECKLIST]" --gate section-dod --return <返回.json> --section <section_id> --root <project_root>`（通过落 `.review_pass/<section_id>.json`；修 3 次仍败则回滚）。
-   - **非关键节**（Methods / 辅助 Results / Intro 等，不占子代理配额）：跑确定性单节收口脚本 `python scripts/section_gate.py --root . --section <section_id> --file <节文件.md> --min-words 80 --json`（校验非空/字数/占位符/AI 禁用三标点；exit 0 原子签发 `.review_pass/<section_id>.json` 供下节 `prewrite_gate.py` 与 F10 放行，exit 1 失败并强制清除旧标记）。
-5. **收口**：门禁通过后跑 `write-cycle --section [section_id] --finalize --refs-confirmed --sync-literature --sync-apply --strict-references --summary "<摘要>"`；若盲检或门禁阶段有修改，再补交一次检查点 `git_checkpoint.py commit [Project_Root] "[gsw] section <section_id> done"`。
+   - **复杂长节按需委派**：`delegate_write.py pack-prep` / `pack-write`（用 `PREP_PROMPT`/`WRITER_PROMPT`，输出 `[@key]`）→ `verify-write` → `new_refs` 过 `citation_guard --require-mcp` → `state_manager.py resolve-keys --file <节文件> --root . --in-place`。
+4. **节末确认、检查点、两阶段节门禁与每节 1 次盲检**：
+   - 展示字数、引用数、figure、新缩写、占位符待确认，禁连续自动写多节；确认落盘后先跑 `git_checkpoint.py commit [Project_Root] "[gsw] section <section_id> draft"`（无 git 则 `snapshot`）。
+   - **第一阶段检查模式**：每节先跑 `python scripts/section_gate.py --root . --section <section_id> --file <节文件.md> --min-words 80 --json`（校验归属、字数、占位符、文风含禁词与非 Methods 列点、承重引文核证；通过写 `stage: "gate_passed"` 并清空本节 `.review_return/<section_id>/.review_return_section-dod.json`）。
+   - **第二阶段独立盲检（每节 1 次 `section-dod`）**：派 1 个独立子代理跑 `delegate_review.py pack --checklist "[DOD_CHECKLIST]" --gate section-dod --workdir .review_return/<section_id> --files <本节文件> [上一节文件] storyline.json literature_index.json [claim_evidence.json] [figures_database.json] [figure_analysis/figure_{N}.md]`（禁传 `--section`）。子代理写回返回后跑 `python scripts/section_gate.py --root . --section <section_id> --file <节文件.md> --finalize --checklist "[DOD_CHECKLIST]"` 签发 `stage: "reviewed"`。不通过修改后最多复查 1 次，仍不通过交用户裁决。
+   - **人工放行出口（含末节）**：仅用户当轮明示跳过盲检时，对已过检查模式且未改稿的节执行 `section_gate.py ... --manual-release "<用户原话>"`（或下节 `prewrite_gate.py --allow-manual-review "<用户原话>"`，仅 `review_pending` 可用）。严禁模型擅自调用。
+5. **收口**：门禁与盲检签发通过后跑 `write-cycle --section [section_id] --finalize --refs-confirmed --sync-literature --sync-apply --strict-references --summary "<摘要>"`（同时复核承重引文核证）；若盲检阶段有修改，再补交一次检查点 `git_checkpoint.py commit [Project_Root] "[gsw] section <section_id> done"`。
 6. **摘要 (`/abstract`)**：全正文完成后写 `manuscripts/01_Abstract.md`（≤250 词，含定量结果，禁引 `[n]`，缩写独立首展）。
 
 ---
@@ -98,10 +99,10 @@
 5. `python scripts/proofread.py --manuscript-dir manuscripts --report proofread_report.json --threshold 70`。
 6. 占位与派生稿门禁：`manuscripts/` 与 `figure_analysis/` 中 `CITE_PENDING|DATA_PENDING|REF_DROPPED` 清零；若存在 `Full_Manuscript.md` 须含 `AUTO-GENERATED`。
 7. `python scripts/abbreviation_consistency.py --root .`（非 0 阻断）。
-8. `python scripts/cross_section_consistency.py --root . --reconcile-sections`（双向对账 storyline 与正文，差异处置至 exit 0）。
+8. `python scripts/cross_section_consistency.py --root . --reconcile-sections`（双向对账 storyline 与正文，差异处置至 exit 0）。步骤 1 至 8 全部通过后，将各确定性检查摘要写入 `.state/check/stage6_deterministic_summary.txt` 供步骤 10 全稿盲检核验。
 
-### 6.2 步骤 9：三静态锚单次聚合核查（`consistency-verify`，固定 **1 次**独立子代理）
-> 所有产物与回执统一落 `.state/check/`。**已取消冗余聚合判异子代理**——主会话直接读三静态锚合成单份清单，仅派 1 次独立子代理经 `refute_verifier.py` 核实。
+### 6.2 步骤 9：三静态锚两层核查（第 2 层独立检测与第 3 层反向核实）
+> 所有产物与回执统一落 `.state/check/`。全部疑点须由第 2 层独立检测子代理产出，禁止主会话自行阅读静态锚直接筛疑点或绕过独立检测。
 
 1. **生成临时全文与 3 个静态锚**：
    ```bash
@@ -110,25 +111,50 @@
    python scripts/structure_outline.py --manuscript ".state/check/_numeric_fulltext.md" --project-root ".state/check"
    python scripts/methods_terms.py --manuscript ".state/check/_numeric_fulltext.md" --project-root ".state/check"
    ```
-2. **主会话直读三锚合成 `.state/check/consistency_verify_checklist.json`**（gate 名 `consistency-verify`）：汇总数值冲突（零容差，不同组正常差异不列）、交叉引用疑似悬空/错指（**`Figure S*`/`Table S*` 补充材料引用强制跳过**）、本研究用而方法学疑漏项（引用他人不列）。每条 item 仅放原文切片与核查问题，**绝不带预判结论**；若疑点为 0 条则直接记录零疑点跳过派单。
-3. **单次派单与校验（`pack` 与 `verify` 均显式携带 `--workdir .state/check`）**：
+2. **第 2 层独立检测子代理（严禁主会话代跑）**：
+   派出 1 个空白上下文且未参与撰写的独立检测子代理，仅传入 `.state/check/_numeric_fulltext.md` 与三个静态锚文件（`numeric_candidates.json`、`outline.json`、`methods_terms.json`），不传入写作对话记录。子代理按以下四条硬边界输出疑点清单：
+   - 数值维度采用零容差二元判定，跨单位先换算再比。样本量 `n` 仅在明确指向同一实验与同一组时比对，不同组正常差异不报。
+   - 交叉引用维度以 `outline.json` 为唯一权威真值，区分 `missing_target`、`semantic_mismatch` 与 `uncertain`。所有补充材料 `S` 前缀编号（如 `Figure S1`、`Table S3`、`Supplementary Fig. 5`）一律强制跳过，不得列入清单，不得标为 `uncertain`。
+   - 方法学维度以 `methods_terms.json` 为弱锚参考，子代理须通读结果与讨论以识别词典外方法。若 `methods_terms.py` 退出码 2 或文件损坏，第 2 层降级为纯全文语义检测。只判本研究实际执行的方法，引用他人研究与讨论中的未来计划一律不报。方法学交代采用三选一从宽判据，满足方法学有描述、主文指向补充材料、方法学引用文献描述三者之一即视为已交代。
+   - 只有独立检测子代理实际运行后产出 0 条疑点，才允许记录零疑点并跳过第 3 层。环境无法派出独立子代理时，严禁主会话冒充检测，须向用户明示三项核查未经独立检测并请人工核对。
+3. **第 3 层反向核实与三份逐字极性模板**：
+   将第 2 层疑点合成为 `.state/check/consistency_verify_checklist.json`（gate 为 `consistency-verify`），每条条目只放定位、原文切片与对应维度的逐字极性模板，严禁附带第 2 层子代理的推理与结论。多于 2 个数值的冲突组拆成两两配对条目，任一配对 `confirmed` 即整体保留交人工。三份极性模板须逐字填入：
+   - **数值零容差模板（`num-*`，待检文件给临时全文）**：
+     > 到原稿全文中独立核实 `{locA}` 处的数值 `{valA}` 与 `{locB}` 处的数值 `{valB}`，两者均指向指标 `{metric}`。请逐字回源确认两点。第一，两处是否确指同一指标、同一对象、同一分组、同一时间点与同一单位，跨单位时先换算到同一单位后再判。请核对各自邻近的分组、剂量、时间点、亚组与单位线索。第二，若确为同一测量，两值是否不完全相等。本项采用零容差，末位舍入差异如 58% 与 58.3% 均算不等。只有同一测量且不完全相等才判 pass，表示矛盾属实并保留交人工裁决。若两者属于不同分组、不同时间点、不同亚组、不同单位或换算后完全相等，一律判 fail，表示非矛盾并剔除。evidence 必须逐字引出两处原文句及各自的分组、时间点与单位线索。
+   - **交叉引用双分支模板（定义处与语义错位，`xref-*`）**：
+     `missing_target` 与 `uncertain` 分支喂原稿全文，原文如下：
+     > 到原稿全文中查找编号 `{编号}` 的定义处。定义处专指以图号或表号开头并附说明文字的题注行，或独占一行的该编号小节标题行。正文里把该编号当作引用提及的指向句不算定义处。只有全文找不到任何定义处才判 pass，表示悬空引用属实。只要找到定义处一律判 fail，并在 evidence 中逐字引出该定义行或题注行。
+     `semantic_mismatch` 分支喂引用处上下文切片与 `outline.json` 中该编号的标题或题注，原文如下：
+     > 核对正文引用处的具体断言与目标 `{编号}` 的标题或题注是否明确无关。只有正文明确断言该目标讨论某项具体内容而目标根本不涉及该内容时才判 pass。若只是笼统指向或目标标题可合理概括该引用，一律判 fail，并在 evidence 中逐字引出引用句与目标标题或题注。
+   - **方法学两条件与三类交代模板（`meth-*`，待检文件给临时全文）**：
+     > 到原稿全文中独立核实两点。第一，结果或讨论是否确实报告了本研究执行的 `{method}`，并给出对应实验数据、图或统计结果。引用他人研究与讨论局限中的未来计划实验均不算本研究执行。请回源核对邻近的数据引用、图号、人称、时态与引文线索。第二，方法学章节是否完全没有交代 `{method}`，须同时满足三条才算未交代。其一，既无该方法的小节标题，也无描述其操作过程的句子。其二，没有任何指向补充材料或附录的表述，例如见补充材料、详见附录或 see Supplementary Methods。其三，没有任何带文献引用标记的方法参照表述，例如方法参照文献或 as previously described。出现其二或其三任一种即算已交代。只有第一点与第二点同时成立才判 pass，表示漏写属实并保留交人工裁决。若方法学已写、主文指向补充材料、方法学引用文献描述或结果仅引用他人研究，一律判 fail，表示非漏写并剔除。evidence 必须逐字引出结果处命中句及方法学处对应句，若未见则说明通读方法学未见。
+   - **已知局限告知**：方法学核查仅读取主文，不读取补充材料文件。若方法完全下沉至补充材料且主文只字未提，本核查无法检出。
+4. **第 3 层派单与校验（`pack` 与 `verify` 均须带 `--workdir .state/check`）**：
    ```bash
    python scripts/refute_verifier.py pack --checklist ".state/check/consistency_verify_checklist.json" --gate consistency-verify --files ".state/check/_numeric_fulltext.md" --workdir .state/check
    ```
-   交 **1 个** fresh-context 独立子代理读 `.state/check/.review_pack_consistency-verify.md`，逐条裁 `pass|fail|na` 附逐字证据并写回 `.state/check/.review_return_consistency-verify.json`，随后跑：
+   `pack` 会先清理同目录旧 `.review_return_consistency-verify.json` 再写出新任务包。交 1 个空白上下文独立子代理读 `.state/check/.review_pack_consistency-verify.md`，逐条裁 `pass|fail|na` 附逐字证据并写回 `.state/check/.review_return_consistency-verify.json`，随后跑：
    ```bash
    python scripts/refute_verifier.py verify --checklist ".state/check/consistency_verify_checklist.json" --gate consistency-verify --workdir .state/check --expect-refute
    ```
-4. **极性映射与退出码铁律**：
+5. **极性映射与退出码铁律**：
 
 | `verdict` | `refute_verifier` 分组 | 科学含义与下游动作 |
 |---|---|---|
-| **`pass`** | **`confirmed`** | **矛盾/悬空/方法漏写属实**（同测量值不等；无定义处；本研究确用且方法未写/未指 SI/未引文献）→ **保留并 HALT 交用户裁决** |
-| **`fail` / `na`** | **`refuted`** | **成功反驳剔除**（不同组或换算相等；有定义处；方法已写/指 SI/引文献或仅引他人）→ **自动剔除** |
+| **`pass`** | **`confirmed`** | 矛盾、悬空或方法漏写属实（同测量值不等；无定义处；本研究确用且方法未写、未指 SI、未引文献）→ 保留并停下交用户裁决 |
+| **`fail` / `na`** | **`refuted`** | 成功反驳剔除（不同组或换算相等；有定义处；方法已写、指 SI、引文献或仅引他人）→ 自动剔除 |
 
-- **退出码**：**`exit 0`** = 结构与证据合规（无论 confirmed/refuted 分布，stdout 输出分类 JSON）；**`exit 1`** = 畸形裁决 fail-closed（漏裁/重复/多余/非法 verdict/空证据，重跑子代理）；**`exit 2`** = 清单或返回文件缺失/坏 JSON。命中 `confirmed_count > 0` 则 HALT 交用户逐条裁决并复检。
+- **退出码**：`exit 0` 表示结构与证据合规（stdout 输出分类 JSON）；`exit 1` 表示畸形裁决（漏裁、重复、多余、非法 verdict 或空证据，重跑子代理）；`exit 2` 表示参数、清单或返回文件错误。命中 `confirmed_count > 0` 则停下交用户逐条裁决并复检。
 
-### 6.3 步骤 10：合规门禁 (`/compliance-check`)
+### 6.3 步骤 10：全稿跨节盲检（`manuscript-dod`，全稿 1 次跨节盲检）
+派 1 个独立子代理按 `manuscript-dod`（8 项）核查全稿，禁传 `--section`，产物落 `.state/check/`：
+```bash
+python scripts/delegate_review.py pack --checklist "[DOD_CHECKLIST]" --gate manuscript-dod --workdir .state/check \
+  --files .state/check/_numeric_fulltext.md manuscripts/01_Abstract.md storyline.json figures_database.json literature_index.json abbreviations.json citation_guard_report.json style_check_report.json proofread_report.json .state/check/stage6_deterministic_summary.txt
+```
+（缺 `01_Abstract.md` 或 `abbreviations.json` 时省略。）写回 `.state/check/.review_return_manuscript-dod.json` 后跑 `delegate_review.py verify --checklist "[DOD_CHECKLIST]" --gate manuscript-dod --return .state/check/.review_return_manuscript-dod.json --workdir .state/check`。不通过修改后最多复查 1 次，仍不通过交用户裁决。
+
+### 6.4 步骤 11：合规门禁 (`/compliance-check`)
 `Read references/submission-and-compliance.md` §1，核七项合规并产出 `submission/compliance_report.md`，全 ✅ 进 Stage 7。
 
 ---

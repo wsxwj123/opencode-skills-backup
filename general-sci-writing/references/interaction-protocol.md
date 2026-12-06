@@ -19,7 +19,7 @@
 
 每次 `/write [section]` 必经统一入口，禁私读其他章节正文：
 - **Prewrite**：`python scripts/state_manager.py write-cycle --section [section_id] --token-budget 6000 --tail-lines 80`（仅续写/改写加 `--include-draft`；Results/Discussion 另行显式 `Read figure_analysis/figure_{N}.md`）。
-- **Postwrite（缺 `--refs-confirmed` 则 exit 2 硬阻断）**：`python scripts/state_manager.py write-cycle --section [section_id] --finalize --refs-confirmed --sync-literature --sync-apply --strict-references --summary "<一句话摘要>"`（未完传 `--status draft`）。
+- **Postwrite（缺 `--refs-confirmed` 或承重引文核证未通过均 exit 2 硬阻断）**：`python scripts/state_manager.py write-cycle --section [section_id] --finalize --refs-confirmed --sync-literature --sync-apply --strict-references --summary "<一句话摘要>"`（未完传 `--status draft`）。
 - **读取白名单**：`project_config.json`、当前节 `storyline`/`figures_database`/`literature_index` 切片、`section_memory/[section_id].md`、`figure_analysis/figure_{N}.md`（及 `--include-draft` 时的本节草稿）。
 - **预算熔断**：依次裁剪当前节正文 tail → 章节记忆 tail → 压缩文献/图字段；仍超报 `over_budget=true`。加载明细默认不输出，禁写入稿件。
 
@@ -32,4 +32,4 @@
 
 - **摘要补全（不覆盖原始 `source_provider`/`source_id`）**：paper-search Google Scholar → paper-search PubMed / PubMed CLI → 仍失败才用 Tavily 查 `"Title abstract"`（无 DOI/PMID 进 `manual_review_queue.json`，不可标 `verified=true`）；三步失败标 `Abstract Missing`。
 - **`/change-journal`**：更 `project_config` 的 `target_journal`/`word_limits` → `/check` 核字数 → `/submission-pack` 仅更变化项 → 按需调 STAR/Online Methods。
-- **`/upgrade-scripts`**：`cp -r scripts scripts.bak.$(date +%Y%m%d)` → 从技能安装目录 `$SKILL_DIR` 同步 `cp "$SKILL_DIR"/scripts/*.py "$SKILL_DIR"/scripts/*.json ./scripts/` 与 `mkdir -p references && cp "$SKILL_DIR"/references/* ./references/`（删项目内 `scripts/test_*.py`）→ 跑 `state_manager.py --help` 校验。
+- **`/upgrade-scripts`**：`cp -r scripts scripts.bak.$(date +%Y%m%d)` → 从技能安装目录 `$SKILL_DIR` 同步 `cp "$SKILL_DIR"/scripts/*.py "$SKILL_DIR"/scripts/*.json ./scripts/` 与 `mkdir -p references && cp "$SKILL_DIR"/references/* ./references/`（含新版 `section_gate.py`、`prewrite_gate.py`、`refute_verifier.py`、`data_table_importer.py` 与 `dod_checklist.json`，删项目内 `scripts/test_*.py`）→ 跑 `state_manager.py --help` 校验。
