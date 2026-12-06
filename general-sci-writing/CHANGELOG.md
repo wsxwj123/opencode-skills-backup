@@ -1,5 +1,12 @@
 # Changelog - General SCI Writing Skill
 
+## [2.41.1] - 2026-12-06
+
+第三十二轮（gsw-repair-merge-gate，合并终稿前逐节核对通过标记）。
+
+1. `scripts/merge_manuscript.py` 新增终稿逐节核对。强制 `--manuscript-dir` 绑定 `<project_root>/manuscripts`，校验 `storyline.json` 与每节 `.review_pass/` 指纹。任一未通过返回退出码 2 且不写盘，既有参数不可绕过。非终稿模式不阻断，写出后在 stderr 输出 `SECTION_GATE_WARN`。
+2. 同步 `references/workflow-writing.md` 与 `references/commands.md` 说明。
+
 ## [2.41.0] - 2026-12-06
 
 第三十一轮（gsw-repair，全流程门禁与导表脚本修复，版本 2.41.0）：

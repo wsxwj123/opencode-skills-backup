@@ -163,7 +163,7 @@ python scripts/delegate_review.py pack --checklist "[DOD_CHECKLIST]" --gate manu
 
 1. `Read references/submission-and-compliance.md` §2–4，交互采集并持久化 `submission/submission_state.json`，产出 `cover_letter.md`（含 Aims & Scope 契合段）、`statements.md`、`highlights.md`、`keywords.txt`、`submission_checklist.md` 与 `source_data.xlsx` 核对表。
 2. 派 **1 次**独立子代理跑 `delegate_review.py pack/verify --checklist "[DOD_CHECKLIST]" --gate submission-pack-dod`，并提示终稿 soft 自检；Nature/Cell/Science 系可选产出 ≤1 页 `/presubmission-inquiry`。
-3. 展示各节字数、引用数与门禁状态获确认 → 必跑 `citation_guard.py --index literature_index.json --mcp-cache mcp_literature_cache.json --require-mcp --write-back --report citation_guard_report.json` → 跑 `merge_manuscript.py`（中间稿 `--output-md manuscripts/Draft_Round{N}_Manuscript.md --skip-docx`；终稿输出 `Full_Manuscript.md` + `.docx`，缺模板跑 `make_reference_docx.py` 自愈）与 `export_bibtex.py --index-file literature_index.json --output-file references.bib`。
+3. 展示各节字数、引用数与门禁状态获确认后，必跑 `citation_guard.py --index literature_index.json --mcp-cache mcp_literature_cache.json --require-mcp --write-back --report citation_guard_report.json`。随后运行 `merge_manuscript.py` 与 `export_bibtex.py --index-file literature_index.json --output-file references.bib`。终稿模式（未带 `--skip-docx` 或输出基名含符号链接解析为 `Full_Manuscript.md`）要求 `--manuscript-dir` 指向 `<project_root>/manuscripts`，合并前逐节核对 `storyline.json` 与 `.review_pass/` 通过标记，任一未通过返回退出码 2 且不写盘。参数 `--skip-precheck`、`--allow-empty` 与 `--patterns` 均不能跳过核对，缺模板时运行 `make_reference_docx.py`。非终稿模式（带 `--skip-docx` 且输出 `manuscripts/Draft_Round{N}_Manuscript.md` 等中间稿）不阻断，写出后在 stderr 输出 `SECTION_GATE_WARN` 告警。
 
 ---
 

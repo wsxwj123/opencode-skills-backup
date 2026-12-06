@@ -21,7 +21,7 @@
 | `/compliance-check` | Stage 6 | 七项合规门禁，产出 `submission/compliance_report.md` |
 | `/submission-pack` | Stage 7 | Cover Letter（含 Aims & Scope 契合）+ Statements/Highlights/Keywords/Source Data + `submission-pack-dod` 盲检 |
 | `/presubmission-inquiry` | Stage 7 | Nature/Cell/Science 系可选 ≤1 页预审询函 |
-| `/merge` | Stage 7 | 联网 `citation_guard --require-mcp --write-back` 通过后跑 `merge_manuscript.py`（中间稿 `--skip-docx`；终稿 `.md`+`.docx`） |
+| `/merge` | Stage 7 | 联网 `citation_guard --require-mcp --write-back` 通过后跑 `merge_manuscript.py`。终稿模式合并前逐节核对 `.review_pass/` 通过标记，未通过返回退出码 2 且不写盘。非终稿模式（`--skip-docx` 中间稿）不阻断并输出 `SECTION_GATE_WARN` 告警 |
 | `/export_bib` | Stage 7 | `python scripts/export_bibtex.py --index-file literature_index.json --output-file references.bib` |
 | `/mentor-review` | 辅助 | 导师多轮批注追踪（`reviews/mentor_plan.json`） |
 | `/change-journal` / `/upgrade-scripts` | 辅助 | 中途转投调配置 / 从 `$SKILL_DIR` 升级项目 `scripts/` 与 `references/` |
