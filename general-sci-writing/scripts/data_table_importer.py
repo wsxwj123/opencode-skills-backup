@@ -37,7 +37,7 @@ import os
 import re
 import subprocess
 import sys
-import uuid
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -89,6 +89,80 @@ _ALIAS_TO_ROLE: Dict[str, str] = {
     for role, aliases in _ROLE_ALIASES.items()
     for alias in aliases
 }
+
+# G1-A: 未识别列名的疑似统计列检测词表与备注/单位豁免尾词
+_BENIGN_SUFFIX_TOKENS = frozenset(
+    {"note", "notes", "comment", "comments", "remark", "remarks", "unit", "units"}
+)
+_SUSPECTED_STAT_BIGRAMS = frozenset(
+    {
+        "std_err",
+        "std_error",
+        "p_val",
+        "p_value",
+        "p_adj",
+        "adj_p",
+        "q_val",
+        "q_value",
+        "sample_size",
+    }
+)
+_SUSPECTED_STAT_TOKENS = frozenset(
+    {
+        "mean",
+        "avg",
+        "average",
+        "median",
+        "sd",
+        "std",
+        "stdev",
+        "sem",
+        "se",
+        "stderr",
+        "pval",
+        "pvalue",
+        "padj",
+        "fdr",
+        "qval",
+        "sig",
+        "signif",
+        "significance",
+        "replicates",
+        "iqr",
+        "ci",
+    }
+)
+
+_STATE_ROLLBACK_FILES = (
+    "figures_database.json",
+    "writing_progress.json",
+    "context_memory.md",
+    "storyline.json",
+)
+
+
+def _tokenize_col_name(col_name: Any) -> List[str]:
+    """列名拆词规范化：去首尾空白、驼峰拆词、非字母数字转下划线、转小写并按 _ 切分。"""
+    s = str(col_name).strip()
+    if not s:
+        return []
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", s)
+    s = re.sub(r"[^A-Za-z0-9]+", "_", s).lower().strip("_")
+    return [tok for tok in s.split("_") if tok]
+
+
+def _is_suspected_stat_column(col_name: Any) -> bool:
+    """判断未识别列名是否疑似统计列（排除普通备注与单位后缀）。"""
+    tokens = _tokenize_col_name(col_name)
+    if not tokens:
+        return False
+    if tokens[-1] in _BENIGN_SUFFIX_TOKENS:
+        return False
+    for idx in range(len(tokens) - 1):
+        if f"{tokens[idx]}_{tokens[idx + 1]}" in _SUSPECTED_STAT_BIGRAMS:
+            return True
+    return any(tok in _SUSPECTED_STAT_TOKENS for tok in tokens)
 
 
 def _json_object_pairs_hook(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
@@ -294,6 +368,7 @@ def parse_statistics_table(
     stat_test: Optional[str] = None,
     row_labels: Optional[List[str]] = None,
     header_columns: Optional[List[str]] = None,
+    out_ignored_columns: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """解析通用统计表格行列表，提取 panels 结构。
 
@@ -346,6 +421,43 @@ def parse_statistics_table(
     c_err_type = find_col("error_bar")
     c_stat_test = find_col("stat_test")
 
+    recognized_cols = {
+        c
+        for c in (
+            c_group,
+            c_panel,
+            c_metric,
+            c_mean,
+            c_sd,
+            c_sem,
+            c_p,
+            c_sig,
+            c_n,
+            c_err_type,
+            c_stat_test,
+        )
+        if c is not None
+    }
+    suspected_cols: List[str] = []
+    ignored_cols: List[str] = []
+    seen_unrecognized: set[str] = set()
+    for col in columns:
+        if col in recognized_cols or col in seen_unrecognized:
+            continue
+        seen_unrecognized.add(col)
+        if _is_suspected_stat_column(col):
+            suspected_cols.append(col)
+        else:
+            ignored_cols.append(col)
+    if suspected_cols:
+        col_list = "、".join(suspected_cols)
+        raise TableImportError(
+            f"表头包含疑似统计列 {col_list}，不在受支持别名内，请改用规范列名或删除后重跑"
+        )
+    if out_ignored_columns is not None:
+        out_ignored_columns.clear()
+        out_ignored_columns.extend(ignored_cols)
+
     # 按 panel 分组，若无 panel 列则全表视为 Panel A；有 panel 列时每行面板不得为空
     grouped_rows: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}
     for row_label, r in zip(row_labels, rows):
@@ -362,11 +474,12 @@ def parse_statistics_table(
         groups = []
         comparisons = []
         assay = "Statistical Measurement"
+        seen_metrics_lower: Dict[str, Tuple[str, str]] = {}
         detected_err_type = None
         detected_stat_test = None
         has_sd_val = False
         has_sem_val = False
-        detected_n = None
+        n_by_group: Dict[str, Optional[int]] = {}
 
         group_values: Dict[str, Dict[str, Any]] = {}
 
@@ -392,8 +505,19 @@ def parse_statistics_table(
                 )
             groups.append(grp)
 
-            if c_metric and _plain_text(r.get(c_metric)):
-                assay = _plain_text(r.get(c_metric))
+            if c_metric:
+                metric_val = _cell_text(r.get(c_metric))
+                if metric_val is not None:
+                    metric_key = metric_val.lower()
+                    if seen_metrics_lower and metric_key not in seen_metrics_lower:
+                        first_metric, first_row_label = next(iter(seen_metrics_lower.values()))
+                        raise TableImportError(
+                            f"面板 {p_name} 出现多个不同指标名（{first_metric} 与 {metric_val}，"
+                            f"分别位于{first_row_label}与{row_label}），请拆分为不同 panel 或修正指标名后重跑"
+                        )
+                    if metric_key not in seen_metrics_lower:
+                        seen_metrics_lower[metric_key] = (metric_val, row_label)
+                        assay = metric_val
 
             # 均值与误差保留表中原文，只校验写法；数值解析只用于 p 与样本量
             mean_text = _read_number_cell(r, c_mean, row_label)
@@ -407,8 +531,7 @@ def parse_statistics_table(
                 has_sd_val = True
             if sem_text is not None:
                 has_sem_val = True
-            if n_val is not None:
-                detected_n = n_val
+            n_by_group[grp] = n_val
 
             group_values[grp] = {
                 "mean": mean_text,
@@ -420,6 +543,12 @@ def parse_statistics_table(
                 "sig": sig_val,
                 "row_label": row_label,
             }
+
+        n_vals = list(n_by_group.values())
+        if n_vals and all(v is not None for v in n_vals) and len(set(n_vals)) == 1:
+            detected_n: Optional[int] = n_vals[0]
+        else:
+            detected_n = None
 
         if detected_err_type:
             error_bar = detected_err_type
@@ -471,6 +600,7 @@ def parse_statistics_table(
             "error_bar": error_bar,
             "stat_test": effective_stat_test,
             "n": detected_n,
+            "n_by_group": n_by_group,
             "_raw_group_data": group_values,
         }
         panels.append(panel_obj)
@@ -498,10 +628,11 @@ def generate_figure_markdown(
         comparisons = p.get("comparisons", [])
         error_bar = p.get("error_bar")
         n_val = p.get("n")
+        n_by_group = p.get("n_by_group")
         stat_test = p.get("stat_test") or "unspecified"
         raw_data = p.get("_raw_group_data", {})
 
-        lines.append(f"## Panel {p_name} — {assay} (Table-Imported)")
+        lines.append(f"## Panel {p_name}: {assay} (Table-Imported)")
         lines.append(f"- **分组**: {', '.join(groups) if groups else '未分组'}")
         lines.append(f"- **坐标/量纲**: {assay}; 线性测量")
 
@@ -529,18 +660,38 @@ def generate_figure_markdown(
         lines.append(f"- **组间比较**: {', '.join(comp_strs) if comp_strs else '表中未提供组间比较'}")
 
         has_err = bool(error_bar)
-        has_n = n_val is not None
+        if isinstance(n_by_group, dict) and groups:
+            group_ns = [(g, n_by_group.get(g)) for g in groups]
+            non_null_ns = [v for _, v in group_ns if v is not None]
+            if len(non_null_ns) == len(group_ns) and len(group_ns) > 0:
+                has_n = True
+                if len(set(non_null_ns)) == 1:
+                    n_display = str(non_null_ns[0])
+                else:
+                    n_display = "; ".join(f"{g}: {v}" for g, v in group_ns)
+            elif non_null_ns:
+                has_n = False
+                n_display = "; ".join(
+                    f"{g}: {v if v is not None else 'N/A'}" for g, v in group_ns
+                )
+            else:
+                has_n = False
+                n_display = "需作者核实"
+        else:
+            has_n = n_val is not None
+            n_display = str(n_val) if n_val is not None else "需作者核实"
+
         has_stat = bool(stat_test) and str(stat_test).strip().lower() != "unspecified"
         if has_err and has_n and has_stat:
-            lines.append(f"- **统计参数**: 误差棒类型={error_bar}; n={n_val}; 统计学检验={stat_test}")
+            lines.append(f"- **统计参数**: 误差棒类型={error_bar}; n={n_display}; 统计学检验={stat_test}")
         else:
             lines.append(
                 f"- **❓待确认**: 误差棒类型={error_bar or '需作者核实'}; "
-                f"n={n_val if n_val is not None else '需作者核实'}; "
+                f"n={n_display}; "
                 f"统计学检验={stat_test if has_stat else '需作者核实'}"
             )
 
-        # 生成结果草案 (Results)
+        # 生成结果草案 (Results)，仅忠实呈现表中可读内容，不编造差异或假设支持结论
         res_desc = []
         if groups and raw_data:
             for g in groups:
@@ -556,14 +707,34 @@ def generate_figure_markdown(
                     # 均值与误差按表中单元格原文显示，不四舍五入、不补零
                     err_str = f" ± {err}" if err is not None else ""
                     res_desc.append(f"{g} ({m}{err_str})")
-        
-        detail_str = f" Quantitative analysis demonstrated values for {', '.join(res_desc)}." if res_desc else ""
-        comp_summary = ""
-        if comp_strs:
-            comp_summary = f" Specifically, {'; '.join(comp_strs)}."
 
-        lines.append(f"- **结果(Results)**: Quantitative evaluation of {assay} across experimental groups revealed measurable variations.{detail_str}{comp_summary}")
-        lines.append(f"- **讨论(Discussion)**: These quantitative alterations in {assay} align with the primary experimental hypothesis, supporting the phenotypic transition observed in the model. <!-- [CITE_PENDING: 相关机制与文献佐证] -->")
+        if res_desc and comp_strs:
+            results_sentence = (
+                f"Summary values for {assay} were {', '.join(res_desc)}. "
+                f"Reported group comparisons were {'; '.join(comp_strs)}."
+            )
+        elif res_desc:
+            results_sentence = (
+                f"Summary values for {assay} were {', '.join(res_desc)}. "
+                "No between-group statistical comparisons were provided in the table."
+            )
+        elif comp_strs:
+            results_sentence = (
+                f"Groups recorded for {assay} were {', '.join(groups)}. "
+                f"Reported group comparisons were {'; '.join(comp_strs)}."
+            )
+        else:
+            results_sentence = (
+                f"Groups recorded for {assay} were {', '.join(groups)}. "
+                "No summary values or between-group statistical comparisons were provided in the table."
+            )
+
+        lines.append(f"- **结果(Results)**: {results_sentence}")
+        lines.append(
+            f"- **讨论(Discussion)**: Interpret the recorded {assay} measurements strictly against "
+            "the study design, statistical comparisons, and prior literature; do not infer unsupported "
+            "group differences or causal mechanisms. <!-- [CITE_PENDING: 相关机制与文献佐证] -->"
+        )
         lines.append("")
 
     return "\n".join(lines)
@@ -637,12 +808,37 @@ def _missing_parent_dirs(path: Path, root_dir: Path) -> List[Path]:
     return missing
 
 
-def _write_outputs_safely(targets: List[Tuple[Path, str]], root_dir: Path) -> None:
-    """写出全部目标文件；任一失败时清理本次新建文件并恢复被本次修改的已有文件。
+def _rollback_snapshots(
+    attempted: List[Tuple[Path, bool, Optional[bytes]]],
+    created_dirs: List[Path],
+) -> List[Tuple[Path, str]]:
+    """按事前快照回滚文件与新建空目录，返回未能恢复的路径与错误原因列表。"""
+    failed: List[Tuple[Path, str]] = []
+    for path, existed, orig_bytes in reversed(attempted):
+        if not existed:
+            try:
+                if os.path.lexists(str(path)):
+                    path.unlink()
+            except OSError as exc:
+                failed.append((path, str(exc)))
+        elif orig_bytes is not None:
+            try:
+                if not path.exists() or path.read_bytes() != orig_bytes:
+                    path.write_bytes(orig_bytes)
+            except OSError as exc:
+                failed.append((path, str(exc)))
+    for d in reversed(created_dirs):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+    return failed
 
-    不使用临时文件替换目标（否则只读文件会被目录重命名静默覆盖），直接写出以保留只读保护，
-    同时靠事前快照确保任何失败都不会删除或改动本次运行之前就存在的文件。
-    """
+
+def _write_outputs_safely(
+    targets: List[Tuple[Path, str]], root_dir: Path
+) -> Tuple[List[Tuple[Path, bool, Optional[bytes]]], List[Path]]:
+    """写出全部目标文件并返回回滚快照；任一失败时回滚本次改动。"""
     deduped: Dict[Path, str] = {}
     for path, content in targets:
         deduped[path] = content
@@ -669,25 +865,30 @@ def _write_outputs_safely(targets: List[Tuple[Path, str]], root_dir: Path) -> No
             attempted.append((path, existed, orig_bytes))
             path.write_text(content, encoding="utf-8")
     except OSError:
-        for path, existed, orig_bytes in reversed(attempted):
-            if not existed:
-                try:
-                    if path.exists():
-                        path.unlink()
-                except OSError:
-                    pass
-            elif orig_bytes is not None:
-                try:
-                    if not path.exists() or path.read_bytes() != orig_bytes:
-                        path.write_bytes(orig_bytes)
-                except OSError:
-                    pass
-        for d in reversed(created_dirs):
-            try:
-                d.rmdir()
-            except OSError:
-                pass
+        failed = _rollback_snapshots(attempted, created_dirs)
+        for p, reason in failed:
+            sys.stderr.write(f"[data_table_importer] 回滚未能恢复文件 {p}: {reason}\n")
         raise
+    return attempted, created_dirs
+
+
+def _snapshot_state_files(root_dir: Path) -> List[Tuple[Path, bool, Optional[bytes]]]:
+    """保存 state_manager add-figure 联动的 4 个状态文件事前快照。"""
+    snaps: List[Tuple[Path, bool, Optional[bytes]]] = []
+    for fname in _STATE_ROLLBACK_FILES:
+        p = (root_dir / fname).resolve()
+        if p.exists() and p.is_file():
+            snaps.append((p, True, p.read_bytes()))
+        else:
+            snaps.append((p, False, None))
+    return snaps
+
+
+def _panel_n_is_ready(panel: Dict[str, Any]) -> bool:
+    nbg = panel.get("n_by_group")
+    if isinstance(nbg, dict) and nbg:
+        return all(v is not None for v in nbg.values())
+    return panel.get("n") is not None
 
 
 def import_table_data(
@@ -701,7 +902,7 @@ def import_table_data(
     output_md: Optional[Path] = None,
     register_state: bool = True,
 ) -> Dict[str, Any]:
-    """主流程：读取表格 -> 解析 panels -> 构造 figures_database 条目 -> 生成 Markdown -> 登记状态"""
+    """主流程：读取表格 -> 解析 panels -> 先写输出并保留快照 -> 按需登记并在失败时全量回滚。"""
     file_path = Path(file_path).resolve()
     root_dir = Path(root_dir).resolve()
 
@@ -712,8 +913,13 @@ def import_table_data(
         output_json = _resolve_output_inside_root(output_json, root_dir, "--output-json")
 
     rows, row_labels, header_columns = _load_table_data(file_path)
+    ignored_columns: List[str] = []
     panels = parse_statistics_table(
-        rows, stat_test=stat_test, row_labels=row_labels, header_columns=header_columns
+        rows,
+        stat_test=stat_test,
+        row_labels=row_labels,
+        header_columns=header_columns,
+        out_ignored_columns=ignored_columns,
     )
     if not panels or all(not p.get("groups") for p in panels):
         raise ValueError("表格中未解析出有效分组或数据面板")
@@ -726,7 +932,7 @@ def import_table_data(
 
     all_panels_ready = bool(clean_panels) and all(
         bool(p.get("error_bar"))
-        and p.get("n") is not None
+        and _panel_n_is_ready(p)
         and bool(p.get("stat_test"))
         and str(p.get("stat_test")).strip().lower() != "unspecified"
         for p in clean_panels
@@ -754,40 +960,15 @@ def import_table_data(
     md_content = generate_figure_markdown(figure_id, title, section, panels)
     payload_text = json.dumps(figure_entry, ensure_ascii=False, indent=2)
 
-    # state_manager add-figure 会移走传入文件，因此登记使用独立命名的临时文件，避免覆盖运行前已有的 temp_*.json；
-    # 不登记且未指定 --output-json 时，产物 JSON 落盘到 .state/temp_<slug>.json。
     state_dir = (root_dir / ".state").resolve()
     slug = re.sub(r"[^a-z0-9_]+", "_", figure_id.lower()).strip("_") or "figure"
     temp_json_path = (state_dir / f"temp_{slug}.json").resolve()
     if temp_json_path.parent != state_dir:
         temp_json_path = (state_dir / f"temp_figure_{fig_num}.json").resolve()
 
-    # 顺序：解析与校验（上面已全部完成）→ 登记 → 登记成功后才写草稿与产物 JSON。
-    # 登记失败时草稿与原有产物文件均未动过，只清理本次新建的登记临时文件。
     reported_json_path = output_json if output_json is not None else temp_json_path
-    if register_state:
-        state_dir_existed = state_dir.exists()
-        reg_payload_path = (state_dir / f".reg_{slug}_{os.getpid()}_{uuid.uuid4().hex[:8]}.json").resolve()
-        try:
-            state_dir.mkdir(parents=True, exist_ok=True)
-            reg_payload_path.write_text(payload_text, encoding="utf-8")
-            _register_figure(root_dir, reg_payload_path)
-        except Exception:
-            try:
-                if reg_payload_path.exists():
-                    reg_payload_path.unlink()
-            except OSError:
-                pass
-            if not state_dir_existed:
-                try:
-                    state_dir.rmdir()
-                except OSError:
-                    pass
-            raise
-        if output_json is None:
-            reported_json_path = reg_payload_path
 
-    # 先写草稿再写产物 JSON，两者任一失败都回滚到运行前状态，绝不删除或改动已有文件
+    # G3-A：先写草稿与产物 JSON（保留事前快照），写盘失败时 4 个状态文件一字节未动
     write_targets: List[Tuple[Path, str]] = [(output_md, md_content)]
     if output_json is not None:
         write_targets.append((output_json, payload_text))
@@ -795,14 +976,27 @@ def import_table_data(
         write_targets.append((temp_json_path, payload_text))
 
     try:
-        _write_outputs_safely(write_targets, root_dir)
+        out_attempted, out_created_dirs = _write_outputs_safely(write_targets, root_dir)
     except OSError as exc:
-        registered_note = "数据已登记入库，修正后重跑会按 figure_id 更新同一条目；" if register_state else ""
         raise TableImportError(
-            f"写出草稿或产物 JSON 失败：{exc}。{registered_note}原有文件保持不变，未留下本次新产物"
+            f"写出草稿或产物 JSON 失败: {exc}。原有文件与状态文件均保持不变，未留下本次新产物"
         ) from exc
 
-    registered = register_state
+    if register_state:
+        state_snapshots = _snapshot_state_files(root_dir)
+        try:
+            with tempfile.TemporaryDirectory(prefix="gsw_table_reg_") as tmp_dir:
+                reg_payload_path = Path(tmp_dir) / f"{slug}.json"
+                reg_payload_path.write_text(payload_text, encoding="utf-8")
+                if output_json is None:
+                    reported_json_path = reg_payload_path
+                _register_figure(root_dir, reg_payload_path)
+        except Exception:
+            failed_state = _rollback_snapshots(state_snapshots, [])
+            failed_out = _rollback_snapshots(out_attempted, out_created_dirs)
+            for p, reason in failed_state + failed_out:
+                sys.stderr.write(f"[data_table_importer] 回滚未能恢复文件 {p}: {reason}\n")
+            raise
 
     return {
         "ok": True,
@@ -812,7 +1006,8 @@ def import_table_data(
         "panels_count": len(clean_panels),
         "markdown_file": str(output_md),
         "json_payload": str(reported_json_path),
-        "registered_to_state": registered,
+        "registered_to_state": register_state,
+        "ignored_columns": ignored_columns,
     }
 
 
@@ -860,6 +1055,9 @@ def main() -> int:
             output_json=out_json,
             register_state=not args.no_register,
         )
+        if report.get("ignored_columns"):
+            cols_str = ", ".join(report["ignored_columns"])
+            sys.stderr.write(f"[data_table_importer] 提示: 已忽略未识别列 {cols_str}\n")
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
     except OutputPathError as exc:
