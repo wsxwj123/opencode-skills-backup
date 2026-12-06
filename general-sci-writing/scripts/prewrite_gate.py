@@ -1,26 +1,17 @@
 #!/usr/bin/env python3
-"""prewrite_gate.py — general-sci-writing 统一「开写前置闸门」。
+"""prewrite_gate.py: general-sci-writing 开写前置闸门。
 
-在 Phase 8 撰写某个 section 之前运行，把原本散落在提示词里的机械合规自检
-升级为脚本级硬拦截（exit≠0 阻断开写）。本脚本只做"机械可判定"的检查，
-不替代委托盲检（语义判断仍由 academic-blind-reviewer 负责）。
+在 Stage 5 撰写某节之前运行，对流程前置条件执行脚本级硬拦截（任一失败退出码 1）。
+CLI: python3 prewrite_gate.py --section <section_id> --root <project_root> [--allow-manual-review "<理由>"]
 
-CLI：python3 prewrite_gate.py --section <section_id> --root <project_root>
-
-硬检查（FAIL → exit 1）：
-1. 上一节完成：storyline 顺序里本节的上一节，其 writing_progress 最新状态为 done/completed
-2. 故事线就位：storyline.json 存在且本 section 有对应条目
-3. 占位符清零：上一节 manuscript 文件无 CITE_PENDING/DATA_PENDING/【待 残留
-4. 缩略词一致：subprocess 调 abbreviation_consistency.py（复用，不重写）
-5. 上一节盲检通过：<root>/.review_pass/<上一节>.json 存在且 passed:true
-   （由 delegate_review.py verify --section <上一节> 落盘）；缺失 → 硬拦
-
-仅信息（不阻断）：
-- 素材就位：subprocess 探查 figure_analysis_gate.py 并记录，硬判定统一交给 step0b
-  的 figure_analysis_gate.py --section（exit1 阻断），避免同一 gate 双跑。
-
-输出：stdout 一行 JSON {"ok":bool,"section":...,"checks":[...],"warnings":[...]}
-任一硬检查失败额外打印 PREWRITE_GATE: FAIL + 原因 并 exit 1。
+硬检查（失败返回退出码 1）：
+1. 故事线就位：storyline.json 存在且包含目标节。
+2. 上一节完成：writing_progress.json 中有效上一节最新状态为 done/completed/finalized。
+3. 上一节盲检通过：核验 <root>/.review_pass/<上一节>.json 的阶段、稿件路径归属与内容指纹。
+4. 上一节承重引文核证：调用 section_gate.check_section_claim_evidence 核验。
+5. 占位符清零：manuscripts/*.md 无 CITE_PENDING、DATA_PENDING 或 【待 残留。
+6. 缩略词一致：调用 abbreviation_consistency.py 核验。
+7. 文献硬地板与新引用并表核验。
 """
 
 from __future__ import annotations
@@ -31,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")
@@ -53,13 +45,22 @@ ROLE_LIT_FLOORS = {
     "discussion": (8, 12),
 }
 
-# 复用 state_manager 的矩阵解析（同技能目录，非受保护文件）；导入失败则降级跳过。
+# 复用同目录 state_manager 与 section_gate 的公共函数（非受保护文件）。
 sys.path.insert(0, SCRIPT_DIR)
 try:
     from state_manager import load_literature_matrix, sanitize_section_id
 except Exception:  # pragma: no cover - 降级路径
     load_literature_matrix = None
     sanitize_section_id = None
+
+from section_gate import (
+    GateEnvError,
+    check_section_claim_evidence,
+    compute_file_sha256,
+    locate_section_drafts,
+    validate_marker_draft_path,
+    write_manual_release_marker_and_audit,
+)
 
 
 def infer_section_role(section_dict, section_id):
@@ -249,28 +250,135 @@ def run_subprocess_gate(script_name, extra_args, root):
     return proc.returncode == 0, out, proc.returncode
 
 
+def _resolve_prev_draft_for_marker(root_path: Path, prev: str, marker: dict, all_sections: list[str]):
+    """定位用于核对指纹的上一节合法稿件。"""
+    if "file" in marker and marker.get("file") is not None:
+        return validate_marker_draft_path(root_path, marker.get("file"), prev, all_sections)
+    candidates = locate_section_drafts(root_path, prev, all_sections)
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
+def _hint_draft_rel(root_path: Path, prev: str, resolved_draft, all_sections: list[str]) -> str:
+    if resolved_draft is not None:
+        try:
+            return resolved_draft.relative_to(root_path).as_posix()
+        except ValueError:
+            pass
+    candidates = locate_section_drafts(root_path, prev, all_sections)
+    if len(candidates) == 1:
+        try:
+            return candidates[0].relative_to(root_path).as_posix()
+        except ValueError:
+            pass
+    return "manuscripts/<节文件>.md"
+
+
+def _evaluate_prev_blind_review(root_path: Path, prev: str, all_sections: list[str]):
+    """按六步顺序判定上一节盲检标记，返回 (ok, reason, draft_path_or_None, marker_or_None)。"""
+    pass_path = root_path / ".review_pass" / f"{prev}.json"
+    marker = _load_json(str(pass_path))
+    if not isinstance(marker, dict):
+        return False, "gate_missing", None, None
+
+    passed = marker.get("passed") is True
+    manual = marker.get("manual") is True
+    stage = marker.get("stage")
+    sha = marker.get("file_sha256")
+    has_valid_sha = isinstance(sha, str) and sha.startswith("sha256:") and len(sha) > 7
+
+    # 第 2 步：人工放行标记
+    if passed and manual:
+        if not has_valid_sha:
+            return False, "legacy_marker", None, marker
+        draft = _resolve_prev_draft_for_marker(root_path, prev, marker, all_sections)
+        if draft is not None:
+            try:
+                if compute_file_sha256(draft) == sha:
+                    return True, None, draft, marker
+            except OSError:
+                pass
+        return False, "draft_changed", draft, marker
+
+    # 第 3 步：盲检签发第三态
+    if passed and stage == "reviewed" and isinstance(marker.get("review"), dict):
+        draft = _resolve_prev_draft_for_marker(root_path, prev, marker, all_sections)
+        if has_valid_sha and draft is not None:
+            try:
+                if compute_file_sha256(draft) == sha:
+                    return True, None, draft, marker
+            except OSError:
+                pass
+        return False, "draft_changed", draft, marker
+
+    # 第 4 步：确定性门禁通过待盲检第二态
+    if stage == "gate_passed":
+        draft = _resolve_prev_draft_for_marker(root_path, prev, marker, all_sections)
+        if has_valid_sha and draft is not None:
+            try:
+                if compute_file_sha256(draft) == sha:
+                    return False, "review_pending", draft, marker
+            except OSError:
+                pass
+        return False, "draft_changed", draft, marker
+
+    # 第 5 步：其余 passed=true 旧形态
+    if passed:
+        return False, "legacy_marker", None, marker
+
+    # 第 6 步：其余情形
+    return False, "gate_missing", None, marker
+
+
+def _format_blind_review_failure(prev: str, reason: str, draft_rel: str) -> str:
+    prefix = f"previous section {prev!r} blind review not passed ({reason})."
+    if reason == "review_pending":
+        return (
+            f"{prefix} Run blind review via "
+            f'delegate_review.py pack --checklist "[DOD_CHECKLIST]" --gate section-dod '
+            f"--workdir .review_return/{prev} --files {draft_rel} storyline.json literature_index.json "
+            f'and then python3 scripts/section_gate.py --root . --section {prev} --file {draft_rel} '
+            f'--finalize --checklist "[DOD_CHECKLIST]". '
+            f'If the user explicitly ruled to skip blind review, pass --allow-manual-review "<reason>".'
+        )
+    return (
+        f"{prefix} Pass check mode first: "
+        f"python3 scripts/section_gate.py --root . --section {prev} --file {draft_rel} --json "
+        f"(manual override is unavailable until check mode passes)."
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="general-sci-writing 开写前置闸门：上一节完成/故事线/素材/占位符/缩略词硬检查。"
+        description="general-sci-writing 开写前置闸门：上一节完成、盲检、承重引文、故事线、占位符与缩略词硬检查。"
     )
     parser.add_argument("--section", required=True, help="storyline section_id，例如 results_3.2")
     parser.add_argument("--root", required=True, help="project root")
+    parser.add_argument(
+        "--allow-manual-review",
+        default=None,
+        metavar="REASON",
+        help="用户明确授权跳过上一节盲检时使用，仅对 review_pending 状态有效",
+    )
     args = parser.parse_args()
 
     root = os.path.abspath(args.root)
+    root_path = Path(root).resolve()
     section = args.section
     checks = []
     warnings = []
     failures = []
 
     if not os.path.isdir(root):
-        print(f"PREWRITE_GATE: FAIL root not a directory: {root}")
         print(json.dumps({"ok": False, "section": section, "checks": [],
                           "warnings": []}, ensure_ascii=False))
+        print(f"PREWRITE_GATE: FAIL root not a directory: {root}")
         return 1
 
     # ---- check 2 (先判故事线，因 check1 依赖其顺序) ----
     order = load_storyline_order(root)
+    sections_list = load_storyline_sections(root)
     if not order:
         failures.append("storyline.json missing or has no sections")
         checks.append({"name": "storyline", "ok": False})
@@ -303,17 +411,104 @@ def main():
 
     # ---- check (硬): 上一节盲检通过并落盘 ----
     if effective_prev is not None:
-        pass_path = os.path.join(root, ".review_pass", f"{effective_prev}.json")
-        marker = _load_json(pass_path)
-        if isinstance(marker, dict) and marker.get("passed") is True:
+        blind_ok, blind_reason, prev_draft, _ = _evaluate_prev_blind_review(
+            root_path, effective_prev, order
+        )
+        if blind_ok:
             checks.append({"name": "blind_review", "ok": True, "prev": effective_prev})
         else:
-            failures.append(
-                f"previous section {effective_prev!r} blind review not passed or marker missing; "
-                f"run: delegate_review.py verify --section {effective_prev}")
-            checks.append({"name": "blind_review", "ok": False, "prev": effective_prev})
+            draft_rel = _hint_draft_rel(root_path, effective_prev, prev_draft, order)
+            if args.allow_manual_review is not None:
+                manual_reason = args.allow_manual_review.strip()
+                if not manual_reason:
+                    failures.append(
+                        f"previous section {effective_prev!r} blind review not passed ({blind_reason}). "
+                        "--allow-manual-review requires a non-empty reason."
+                    )
+                    checks.append({
+                        "name": "blind_review",
+                        "ok": False,
+                        "prev": effective_prev,
+                        "reason": blind_reason,
+                    })
+                elif blind_reason != "review_pending" or prev_draft is None:
+                    failures.append(
+                        _format_blind_review_failure(effective_prev, blind_reason, draft_rel)
+                    )
+                    checks.append({
+                        "name": "blind_review",
+                        "ok": False,
+                        "prev": effective_prev,
+                        "reason": blind_reason,
+                    })
+                else:
+                    try:
+                        file_sha256 = compute_file_sha256(prev_draft)
+                        write_manual_release_marker_and_audit(
+                            root=root_path,
+                            section=effective_prev,
+                            file_rel=draft_rel,
+                            file_sha256=file_sha256,
+                            reason=manual_reason,
+                        )
+                    except (OSError, GateEnvError) as exc:
+                        err_code = exc.code if isinstance(exc, GateEnvError) else "audit_log_unwritable"
+                        failures.append(
+                            f"previous section {effective_prev!r} blind review manual release failed "
+                            f"({err_code}): {exc}"
+                        )
+                        checks.append({
+                            "name": "blind_review",
+                            "ok": False,
+                            "prev": effective_prev,
+                            "reason": err_code,
+                        })
+                    else:
+                        checks.append({
+                            "name": "blind_review",
+                            "ok": True,
+                            "prev": effective_prev,
+                            "manual": True,
+                        })
+                        warnings.append(
+                            f"previous section {effective_prev!r} bypassed independent blind review "
+                            f"via manual release ({manual_reason})."
+                        )
+            else:
+                failures.append(
+                    _format_blind_review_failure(effective_prev, blind_reason, draft_rel)
+                )
+                checks.append({
+                    "name": "blind_review",
+                    "ok": False,
+                    "prev": effective_prev,
+                    "reason": blind_reason,
+                })
     else:
         checks.append({"name": "blind_review", "ok": True, "note": "first section, N/A"})
+
+    # ---- check (硬): 上一节承重引文核证 ----
+    if effective_prev is not None:
+        claim_res = check_section_claim_evidence(root_path, effective_prev, sections_list)
+        if claim_res.get("ok"):
+            claim_entry = {"name": "claim_evidence", "ok": True, "prev": effective_prev}
+            if claim_res.get("skipped"):
+                claim_entry["skipped"] = True
+            checks.append(claim_entry)
+        else:
+            claim_code = str(claim_res.get("code") or "claim_evidence_blocked")
+            claim_msg = str(claim_res.get("message") or claim_code)
+            failures.append(
+                f"previous section {effective_prev!r} claim_evidence check failed ({claim_code}): {claim_msg}"
+            )
+            checks.append({
+                "name": "claim_evidence",
+                "ok": False,
+                "prev": effective_prev,
+                "reason": claim_code,
+            })
+    else:
+        checks.append({"name": "claim_evidence", "ok": True, "note": "first section, N/A"})
 
     # ---- check 3: 素材就位（figure_analysis，仅信息，硬判定交给 step0b figure_analysis_gate.py） ----
     # 只跑一次探查并记录，绝不阻断——避免与 step0b 的硬门 figure_analysis_gate 双跑同一 gate。
@@ -444,8 +639,8 @@ def main():
         for reason in failures:
             print(f"PREWRITE_GATE: FAIL {reason}")
         return 1
-    print("PREWRITE_GATE: PASS 仅覆盖流程前置(上一节完成/盲检标记/故事线/素材就位/"
-          "占位清零/缩略词一致)，不代表本节内容有科学价值或够顶刊——那靠盲检与作者判断。",
+    print("PREWRITE_GATE: PASS 仅覆盖流程前置条件（上一节完成、盲检标记、承重核证、故事线、素材就位、占位清零与缩略词一致），"
+          "科学价值与目标刊契合度仍须依靠盲检与作者判断。",
           file=sys.stderr)
     return 0
 
