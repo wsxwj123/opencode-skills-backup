@@ -1,24 +1,27 @@
 #!/usr/bin/env python3
-"""section_gate.py — Deterministic single-section gate for general-sci-writing.
+"""section_gate.py: Per-section gate for general-sci-writing.
 
-Issues or revokes `<root>/.review_pass/<section>.json` for non-key sections so
-Stage 5 respects the subagent blind-review quota without deadlocking
-`prewrite_gate.py` or `academic_gate_hook.py` (F10).
+Three modes are supported:
+  1. Check mode (default): validates storyline membership, draft location under
+     <root>/manuscripts/, stem ownership, word count, placeholders, style_checker
+     blocking rules (with Methods bullet exemption), and claim_evidence verification.
+     Writes <root>/.review_pass/<section>.json with passed=false and
+     stage="gate_passed", and clears any stale return file under
+     <root>/.review_return/<section>/.
+  2. Finalize mode (--finalize --checklist <dod_checklist.json>): verifies
+     <root>/.review_return/<section>/.review_return_section-dod.json via
+     delegate_review.py verify (without --section), writes stage="reviewed" with
+     passed=true, and appends SECTION_REVIEW_AUDIT.log (rolling back the marker if
+     logging fails).
+  3. Manual release mode (--manual-release "<reason>"): writes a fingerprint-bound
+     manual marker and appends MANUAL_REVIEW_AUDIT.log (rolling back the marker if
+     logging fails), requiring an unchanged draft that already passed check mode.
 
 CLI:
   python3 scripts/section_gate.py --root <dir> --section <sid> --file <md>
       [--min-words 80] [--json]
-
-Exit codes:
-  0: All deterministic checks passed; atomically writes
-     `<root>/.review_pass/<section>.json` with `passed: true`,
-     `mode: "deterministic_section_gate"`, `file_sha256`, `timestamp`, `checks`.
-  1: Deterministic check failed (empty / below min words / unresolved
-     placeholders / forbidden AI punctuation); atomically removes any existing
-     `<root>/.review_pass/<section>.json` to prevent stale pass bypass.
-  2: Invalid CLI arguments or environment error (invalid `--root`, unsafe or
-     Windows-reserved `--section`, non-`.md` or missing `--file`,
-     `--min-words <= 0`, unreadable UTF-8); NEVER touches `<root>/.review_pass/`.
+      [--finalize --checklist <dod_checklist.json>]
+      [--manual-release "<reason>"]
 """
 
 from __future__ import annotations
@@ -36,6 +39,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -63,6 +68,16 @@ WINDOWS_RESERVED_NAMES = frozenset(
     }
 )
 
+REVIEW_GATE_ID = "section-dod"
+STYLE_SCORE_THRESHOLD = 70
+METHODS_BULLET_PENALTY = 15
+
+HARD_PUNCT_TYPES = (
+    "decorative_em_dash",
+    "scare_quotes",
+    "explanatory_colon_in_prose",
+)
+
 SUBSTRING_PLACEHOLDERS = (
     "DATA_PENDING",
     "CITE_PENDING",
@@ -76,47 +91,240 @@ WORD_BOUNDARY_PLACEHOLDERS = (
 CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 CJK_TEXT_RE = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
 
-# Fallback regexes mirroring sibling style_checker.py
-_FALLBACK_EM_DASH_RE = re.compile(
-    r"(?<!\d)—+(?!\d)"
-    r"|(?<!\d\s)(?<=\s)–+(?=\s)"
-    r"|(?<=\s)–+(?=\s(?!\d))"
-)
-_FALLBACK_SCARE_QUOTE_RE = re.compile(r'(?<!\[)(?<!\d)"([A-Za-z][^"]{1,40})"(?!\s*:)')
-_FALLBACK_EXPLANATORY_COLON_RE = re.compile(
-    r"(?<!\d)([A-Z][a-z]{2,}(?:\s[A-Za-z][a-z]{1,}){0,3})\s*:\s+[A-Za-z][a-z]"
-)
 _FALLBACK_CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
 _FALLBACK_HEADING_RE = re.compile(r"^#+\s+", re.MULTILINE)
 
 
 class GateEnvError(Exception):
-    """Invalid arguments or environment failure (exit 2; never mutates .review_pass)."""
+    """Invalid arguments or environment failure (exit 2; preserves .review_pass)."""
+
+    def __init__(self, message: str, code: str = "invalid_input") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def validate_section_id(section: str) -> str:
     """Validate section ID against whitelist regex and Windows reserved names."""
     if not isinstance(section, str) or not section:
-        raise GateEnvError("Invalid --section: must be a non-empty string.")
+        raise GateEnvError("Invalid --section: must be a non-empty string.", "bad_section")
     if ".." in section or "/" in section or "\\" in section or ":" in section:
         raise GateEnvError(
-            f"Invalid --section {section!r}: path separators, '..', and ':' are forbidden."
+            f"Invalid --section {section!r}: path separators, '..', and ':' are forbidden.",
+            "bad_section",
         )
     if section.endswith("."):
         raise GateEnvError(
-            f"Invalid --section {section!r}: trailing '.' is forbidden."
+            f"Invalid --section {section!r}: trailing '.' is forbidden.",
+            "bad_section",
         )
     if not SECTION_ID_RE.fullmatch(section):
         raise GateEnvError(
-            f"Invalid --section {section!r}: must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$."
+            f"Invalid --section {section!r}: must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$.",
+            "bad_section",
         )
     upper_full = section.upper()
     first_stem = section.split(".", 1)[0].upper()
     if upper_full in WINDOWS_RESERVED_NAMES or first_stem in WINDOWS_RESERVED_NAMES:
         raise GateEnvError(
-            f"Invalid --section {section!r}: Windows reserved device name is forbidden."
+            f"Invalid --section {section!r}: Windows reserved device name is forbidden.",
+            "bad_section",
         )
     return section
+
+
+def is_derived_manuscript_name(file_name: str) -> bool:
+    """Check whether a filename belongs to a merged or generated derivative draft."""
+    return file_name == "Full_Manuscript.md" or file_name.startswith("Draft_Round")
+
+
+def has_autogenerated_banner(text: str) -> bool:
+    """Check whether the first 10 lines contain the AUTO-GENERATED marker."""
+    for line in text.splitlines()[:10]:
+        if "AUTO-GENERATED" in line:
+            return True
+    return False
+
+
+def is_derived_manuscript(path: Path, text: Optional[str] = None) -> bool:
+    """Check whether a manuscript file is a generated derivative."""
+    if is_derived_manuscript_name(path.name):
+        return True
+    if text is None:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                head_lines = []
+                for _ in range(10):
+                    ln = handle.readline()
+                    if not ln:
+                        break
+                    head_lines.append(ln)
+            text = "".join(head_lines)
+        except OSError:
+            return False
+    return has_autogenerated_banner(text)
+
+
+def load_storyline_sections(root: Path) -> List[Dict[str, Any]]:
+    """Load storyline.json sections list strictly; raise GateEnvError if unreadable."""
+    storyline_path = root / "storyline.json"
+    if not storyline_path.exists() or not storyline_path.is_file():
+        raise GateEnvError(
+            f"Missing storyline.json at {storyline_path}.",
+            "storyline_unreadable",
+        )
+    try:
+        raw = storyline_path.read_text(encoding="utf-8")
+        payload = json.loads(raw)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise GateEnvError(
+            f"Cannot parse storyline.json at {storyline_path}: {exc}",
+            "storyline_unreadable",
+        ) from exc
+    if not isinstance(payload, dict):
+        raise GateEnvError(
+            f"Invalid storyline.json at {storyline_path}: top level must be a JSON object.",
+            "storyline_unreadable",
+        )
+    sections = payload.get("sections")
+    if not isinstance(sections, list) or not sections:
+        raise GateEnvError(
+            f"Invalid storyline.json at {storyline_path}: 'sections' must be a non-empty list.",
+            "storyline_unreadable",
+        )
+    valid: List[Dict[str, Any]] = []
+    for item in sections:
+        if isinstance(item, dict):
+            sid = item.get("id") or item.get("section_id")
+            if isinstance(sid, str) and sid.strip():
+                valid.append(item)
+    if not valid:
+        raise GateEnvError(
+            f"Invalid storyline.json at {storyline_path}: no valid section entries found.",
+            "storyline_unreadable",
+        )
+    return valid
+
+
+def storyline_section_ids(sections: List[Dict[str, Any]]) -> List[str]:
+    """Extract ordered section IDs from parsed storyline section dicts."""
+    ids: List[str] = []
+    for item in sections:
+        if isinstance(item, dict):
+            sid = item.get("id") or item.get("section_id")
+            if isinstance(sid, str) and sid.strip():
+                ids.append(sid.strip())
+    return ids
+
+
+def _section_terms(section_id: str) -> List[str]:
+    s = section_id.strip().lower()
+    if not s:
+        return []
+    candidates = {
+        s,
+        s.replace("_", "."),
+        s.replace(".", "_"),
+        s.replace("-", "_"),
+        s.replace("-", "."),
+    }
+    return [c for c in candidates if c]
+
+
+def section_stem_match_score(stem_lower: str, section_id: str) -> int:
+    """Return max boundary-matched term length for a lowercase file stem and section_id."""
+    best = 0
+    for term in _section_terms(section_id):
+        pattern = re.compile(rf"(?:^|[_\-.]){re.escape(term)}(?:[_\-.]|$)")
+        if pattern.search(stem_lower):
+            if len(term) > best:
+                best = len(term)
+    return best
+
+
+def is_file_matched_to_section(
+    file_name: str, target_section: str, all_sections: List[str]
+) -> bool:
+    """Determine if a manuscript filename belongs to target_section by longest boundary match."""
+    stem_lower = Path(file_name).stem.lower()
+    target_score = section_stem_match_score(stem_lower, target_section)
+    if target_score <= 0:
+        return False
+    for other in all_sections:
+        if other == target_section:
+            continue
+        if section_stem_match_score(stem_lower, other) > target_score:
+            return False
+    return True
+
+
+def is_methods_section(section: str, sec_obj: Optional[Dict[str, Any]] = None) -> bool:
+    """Check whether the section is a Methods section eligible for bullet exemption."""
+    if isinstance(sec_obj, dict):
+        role = str(sec_obj.get("role") or "").strip().lower()
+        if role == "methods":
+            return True
+    low = section.strip().lower()
+    return low == "method" or low.startswith("methods") or low.startswith("method_")
+
+
+def compute_bytes_sha256(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def compute_file_sha256(path: Path) -> str:
+    return compute_bytes_sha256(path.read_bytes())
+
+
+def locate_section_drafts(
+    root: Path, section: str, all_sections: List[str]
+) -> List[Path]:
+    """Locate non-derived markdown drafts under <root>/manuscripts/ matching section."""
+    manuscripts_root = (root / "manuscripts").resolve()
+    if not manuscripts_root.exists() or not manuscripts_root.is_dir():
+        return []
+    matched: List[Path] = []
+    for entry in sorted(manuscripts_root.iterdir(), key=lambda p: p.name):
+        if entry.suffix.lower() != ".md":
+            continue
+        try:
+            resolved = entry.resolve()
+            resolved.relative_to(manuscripts_root)
+        except (OSError, ValueError):
+            continue
+        if not resolved.is_file():
+            continue
+        if is_derived_manuscript(resolved):
+            continue
+        if is_file_matched_to_section(resolved.name, section, all_sections):
+            matched.append(resolved)
+    return matched
+
+
+def validate_marker_draft_path(
+    root: Path, marker_file_rel: Any, section: str, all_sections: List[str]
+) -> Optional[Path]:
+    """Re-validate marker['file'] as an existing, non-derived, section-matched draft."""
+    if not isinstance(marker_file_rel, str) or not marker_file_rel.strip():
+        return None
+    manuscripts_root = (root / "manuscripts").resolve()
+    try:
+        candidate = (root / marker_file_rel).resolve()
+        candidate.relative_to(manuscripts_root)
+    except (OSError, ValueError):
+        return None
+    if not candidate.exists() or not candidate.is_file():
+        return None
+    if candidate.suffix.lower() != ".md":
+        return None
+    if is_derived_manuscript(candidate):
+        return None
+    if not is_file_matched_to_section(candidate.name, section, all_sections):
+        return None
+    return candidate
 
 
 def extract_prose(text: str) -> str:
@@ -125,7 +333,8 @@ def extract_prose(text: str) -> str:
         return _style_checker._extract_prose(text)
     cleaned = _FALLBACK_CODE_BLOCK_RE.sub("", text)
     lines = [
-        ln for ln in cleaned.splitlines()
+        ln
+        for ln in cleaned.splitlines()
         if ln.strip() and not _FALLBACK_HEADING_RE.match(ln.strip())
     ]
     return "\n".join(lines)
@@ -156,57 +365,20 @@ def find_placeholders(raw_text: str) -> List[str]:
     return hits
 
 
-def check_ai_forbidden_punctuation(prose: str) -> Dict[str, List[str]]:
-    """Detect the 3 hard-banned AI punctuation patterns using style_checker rules."""
-    em_dash_re = (
-        _style_checker.EM_DASH_RE
-        if _style_checker is not None and hasattr(_style_checker, "EM_DASH_RE")
-        else _FALLBACK_EM_DASH_RE
-    )
-    scare_quote_re = (
-        _style_checker.SCARE_QUOTE_RE
-        if _style_checker is not None and hasattr(_style_checker, "SCARE_QUOTE_RE")
-        else _FALLBACK_SCARE_QUOTE_RE
-    )
-    expl_colon_re = (
-        _style_checker.EXPLANATORY_COLON_RE
-        if _style_checker is not None and hasattr(_style_checker, "EXPLANATORY_COLON_RE")
-        else _FALLBACK_EXPLANATORY_COLON_RE
-    )
-
-    hits: Dict[str, List[str]] = {}
-    em_hits = em_dash_re.findall(prose)
-    if em_hits:
-        hits["decorative_em_dash"] = [str(m) for m in em_hits[:5]]
-
-    scare_raw = scare_quote_re.findall(prose)
-    scare_hits = [h for h in scare_raw if len(h.split()) <= 4 and not h.isupper()]
-    if scare_hits:
-        hits["scare_quotes"] = [str(m) for m in scare_hits[:5]]
-
-    colon_hits = expl_colon_re.findall(prose)
-    if colon_hits:
-        hits["explanatory_colon_in_prose"] = [str(m) for m in colon_hits[:5]]
-
-    return hits
-
-
-def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
-    """Atomically write UTF-8 JSON file via sibling tempfile + fsync + os.replace."""
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Atomically write bytes via sibling tempfile + fsync + os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     tmp_name: Optional[str] = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
+            mode="wb",
             dir=str(path.parent),
             prefix=f".{path.name}.",
             suffix=".tmp",
             delete=False,
         ) as tf:
             tmp_name = tf.name
-            tf.write(text)
+            tf.write(data)
             tf.flush()
             os.fsync(tf.fileno())
         os.replace(tmp_name, str(path))
@@ -219,8 +391,28 @@ def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
                 pass
 
 
+def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
+    text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def _snapshot_file(path: Path) -> Tuple[bool, Optional[bytes]]:
+    if path.exists() and path.is_file():
+        return True, path.read_bytes()
+    return False, None
+
+
+def _restore_file_snapshot(path: Path, existed: bool, raw_bytes: Optional[bytes]) -> None:
+    try:
+        if existed and raw_bytes is not None:
+            _atomic_write_bytes(path, raw_bytes)
+        elif not existed and os.path.lexists(str(path)):
+            os.unlink(str(path))
+    except OSError:
+        pass
+
+
 def _remove_marker_if_exists(marker_path: Path) -> bool:
-    """Atomically remove an existing marker file; return True if a file was removed."""
     if os.path.lexists(str(marker_path)):
         try:
             os.unlink(str(marker_path))
@@ -230,36 +422,596 @@ def _remove_marker_if_exists(marker_path: Path) -> bool:
     return False
 
 
-def run_gate(
+def _read_marker(marker_path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        data = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def return_path_for_section(root: Path, section: str) -> Path:
+    return root / ".review_return" / section / f".review_return_{REVIEW_GATE_ID}.json"
+
+
+def _locate_sibling_script(root: Path, script_name: str, missing_code: str) -> Path:
+    for candidate in (
+        SCRIPT_DIR / script_name,
+        root / "scripts" / script_name,
+    ):
+        if candidate.is_file():
+            return candidate
+    raise GateEnvError(
+        f"{script_name} not found next to section_gate.py or under {root / 'scripts'}.",
+        missing_code,
+    )
+
+
+def _run_subscript(
+    cmd: List[str], cwd: Path, timeout: int = 120
+) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GateEnvError(
+            f"Failed to execute subscript {cmd[1]}: {exc}",
+            "subscript_failed",
+        ) from exc
+
+
+def _summarize_output(proc: subprocess.CompletedProcess) -> str:
+    combined = (proc.stdout or "").strip()
+    err = (proc.stderr or "").strip()
+    if err:
+        combined = f"{combined} | {err}" if combined else err
+    if len(combined) > 300:
+        combined = combined[:297] + "..."
+    return combined or f"exit code {proc.returncode}"
+
+
+def _append_review_audit(
+    root: Path,
+    section: str,
+    file_sha256: str,
+    result: str,
+    return_sha256: str,
+    timestamp: str,
+) -> None:
+    log_path = root / ".review_pass" / "SECTION_REVIEW_AUDIT.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "a", encoding="utf-8", newline="\n") as handle:
+        handle.write(
+            f"{timestamp}\tsection={section}\tfile_sha256={file_sha256}"
+            f"\tresult={result}\treturn_sha256={return_sha256}\n"
+        )
+
+
+def write_manual_release_marker_and_audit(
+    root: Path,
+    section: str,
+    file_rel: str,
+    file_sha256: str,
+    reason: str,
+    marker_path: Optional[Path] = None,
+) -> Tuple[Dict[str, Any], Path]:
+    """Atomically write a fingerprint-bound manual marker, then append audit log.
+
+    Rolls back the marker from its pre-write snapshot if appending the audit log fails.
+    """
+    m_path = marker_path if marker_path is not None else (root / ".review_pass" / f"{section}.json")
+    clean_reason = " ".join(reason.split())
+    timestamp = _utc_now()
+    marker_payload: Dict[str, Any] = {
+        "passed": True,
+        "manual": True,
+        "stage": "manual",
+        "section": section,
+        "reason": reason,
+        "file": file_rel,
+        "file_sha256": file_sha256,
+        "timestamp": timestamp,
+    }
+    try:
+        existed, old_bytes = _snapshot_file(m_path)
+    except OSError as exc:
+        raise GateEnvError(
+            f"Cannot snapshot existing marker {m_path}: {exc}",
+            "marker_unwritable",
+        ) from exc
+
+    try:
+        _atomic_write_json(m_path, marker_payload)
+    except OSError as exc:
+        raise GateEnvError(
+            f"Cannot write manual marker {m_path}: {exc}",
+            "marker_unwritable",
+        ) from exc
+
+    log_path = m_path.parent / "MANUAL_REVIEW_AUDIT.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(
+                f"{timestamp}\tsection={section}\tmanual_review_override\treason={clean_reason}\n"
+            )
+    except OSError as exc:
+        _restore_file_snapshot(m_path, existed, old_bytes)
+        raise GateEnvError(
+            f"Cannot append to MANUAL_REVIEW_AUDIT.log: {exc}",
+            "audit_log_unwritable",
+        ) from exc
+
+    return marker_payload, m_path
+
+
+def check_section_claim_evidence(
+    root: Path,
+    section: str,
+    storyline_sections: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Verify load-bearing citation claims for a section across all three gate entrypoints.
+
+    Returns a dict with:
+      ok: bool
+      env_error: bool (True for structural/missing-checker exit-2 conditions in section_gate)
+      code: optional failure code
+      message: optional diagnostic message
+    """
+    valid_sections_lower = set()
+    sec_obj: Optional[Dict[str, Any]] = None
+    for item in storyline_sections:
+        if not isinstance(item, dict):
+            continue
+        sid = item.get("id") or item.get("section_id")
+        if isinstance(sid, str) and sid.strip():
+            sid_s = sid.strip()
+            valid_sections_lower.add(sid_s.lower())
+            if sid_s == section:
+                sec_obj = item
+            elif sec_obj is None and sid_s.lower() == section.lower():
+                sec_obj = item
+
+    raw_lb = sec_obj.get("load_bearing_claims") if isinstance(sec_obj, dict) else None
+    if raw_lb is None:
+        has_declared_lb = False
+    elif not isinstance(raw_lb, list):
+        return {
+            "ok": False,
+            "env_error": True,
+            "code": "load_bearing_claims_invalid",
+            "message": f"storyline.json section {section!r} field 'load_bearing_claims' must be a list.",
+        }
+    else:
+        non_empty_claims = [x.strip() for x in raw_lb if isinstance(x, str) and x.strip()]
+        has_declared_lb = len(non_empty_claims) > 0
+
+    ev_path = root / "claim_evidence.json"
+    ev_exists = ev_path.exists()
+
+    if not has_declared_lb and not ev_exists:
+        return {
+            "ok": True,
+            "env_error": False,
+            "skipped": True,
+            "reason": "no_load_bearing_claims",
+        }
+
+    if has_declared_lb and not ev_exists:
+        return {
+            "ok": False,
+            "env_error": False,
+            "code": "claim_evidence_missing",
+            "message": (
+                f"Section {section!r} declares load_bearing_claims in storyline.json, "
+                f"but {ev_path} is missing."
+            ),
+        }
+
+    if not ev_path.is_file():
+        return {
+            "ok": False,
+            "env_error": False,
+            "code": "claim_evidence_invalid",
+            "message": f"{ev_path} is not a regular file.",
+        }
+
+    try:
+        raw_ev = json.loads(ev_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return {
+            "ok": False,
+            "env_error": False,
+            "code": "claim_evidence_invalid",
+            "message": f"Cannot parse {ev_path}: {exc}",
+        }
+
+    rows: Optional[List[Any]] = None
+    if isinstance(raw_ev, list):
+        rows = raw_ev
+    elif isinstance(raw_ev, dict):
+        if isinstance(raw_ev.get("claims"), list):
+            rows = raw_ev["claims"]
+        elif isinstance(raw_ev.get("rows"), list):
+            rows = raw_ev["rows"]
+    if rows is None:
+        return {
+            "ok": False,
+            "env_error": False,
+            "code": "claim_evidence_invalid",
+            "message": f"{ev_path} must be a JSON array or an object containing a 'claims' or 'rows' list.",
+        }
+
+    for idx, row in enumerate(rows):
+        if not isinstance(row, dict):
+            return {
+                "ok": False,
+                "env_error": False,
+                "code": "claim_evidence_invalid",
+                "message": f"{ev_path} entry #{idx} must be a JSON object.",
+            }
+        if "section" in row and row["section"] is not None and not isinstance(row["section"], str):
+            return {
+                "ok": False,
+                "env_error": False,
+                "code": "claim_evidence_invalid",
+                "message": f"{ev_path} entry #{idx} field 'section' must be a string when present.",
+            }
+
+    # Anti-bypass check: load-bearing entries cannot hide under unknown section IDs.
+    unknown_secs: List[str] = []
+    for row in rows:
+        if not row.get("is_load_bearing"):
+            continue
+        sec_val = (row.get("section") or "").strip()
+        if sec_val and sec_val.lower() not in valid_sections_lower:
+            if sec_val not in unknown_secs:
+                unknown_secs.append(sec_val)
+    if unknown_secs:
+        return {
+            "ok": False,
+            "env_error": False,
+            "code": "claim_evidence_unknown_section",
+            "message": (
+                f"claim_evidence.json contains load-bearing entries with unknown section id(s): "
+                f"{', '.join(unknown_secs)}."
+            ),
+        }
+
+    sec_lower = section.strip().lower()
+    sec_rows: List[Dict[str, Any]] = []
+    for row in rows:
+        sec_val = (row.get("section") or "").strip()
+        if sec_val:
+            if sec_val.lower() == sec_lower:
+                sec_rows.append(row)
+        elif row.get("is_load_bearing"):
+            sec_rows.append(row)
+
+    if has_declared_lb and not any(bool(r.get("is_load_bearing")) for r in sec_rows):
+        return {
+            "ok": False,
+            "env_error": False,
+            "code": "load_bearing_uncovered",
+            "message": (
+                f"Section {section!r} declares load_bearing_claims in storyline.json, "
+                "but claim_evidence.json has no load-bearing entry covering this section."
+            ),
+        }
+
+    if not sec_rows and not has_declared_lb:
+        return {
+            "ok": True,
+            "env_error": False,
+            "skipped": True,
+            "reason": "no_section_claims",
+        }
+
+    try:
+        checker = _locate_sibling_script(root, "citation_claim_check.py", "claim_checker_missing")
+    except GateEnvError as exc:
+        return {
+            "ok": False,
+            "env_error": True,
+            "code": exc.code,
+            "message": str(exc),
+        }
+
+    py = sys.executable or "python3"
+    with tempfile.TemporaryDirectory(prefix="gsw_claim_check_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        tmp_ev = tmp_path / "section_claim_evidence.json"
+        tmp_ev.write_text(json.dumps(sec_rows, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        cmd = [
+            py,
+            str(checker),
+            "--root",
+            str(root),
+            "--evidence",
+            str(tmp_ev),
+            "--full-warnings",
+        ]
+        orig_cache = root / "ref_evidence_cache.json"
+        if orig_cache.is_file():
+            tmp_cache = tmp_path / "ref_evidence_cache.json"
+            shutil.copy2(str(orig_cache), str(tmp_cache))
+            cmd.extend(["--cache", str(tmp_cache)])
+        else:
+            cmd.append("--no-cache")
+
+        try:
+            proc = _run_subscript(cmd, cwd=tmp_path)
+        except GateEnvError as exc:
+            return {
+                "ok": False,
+                "env_error": True,
+                "code": "claim_checker_missing",
+                "message": str(exc),
+            }
+
+    if proc.returncode == 0:
+        return {
+            "ok": True,
+            "env_error": False,
+            "checked_rows": len(sec_rows),
+        }
+    if proc.returncode == 1:
+        return {
+            "ok": False,
+            "env_error": False,
+            "code": "claim_evidence_preprint_unmarked",
+            "message": _summarize_output(proc),
+            "checked_rows": len(sec_rows),
+        }
+    return {
+        "ok": False,
+        "env_error": False,
+        "code": "claim_evidence_blocked",
+        "message": _summarize_output(proc),
+        "checked_rows": len(sec_rows),
+    }
+
+
+def _run_style_check(
+    root: Path,
+    draft_abs: Path,
+    section: str,
+    sec_obj: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
+    """Run style_checker.py as a subprocess and apply blocking + Methods bullet exemption rules."""
+    style_script = _locate_sibling_script(root, "style_checker.py", "style_checker_missing")
+    py = sys.executable or "python3"
+    with tempfile.TemporaryDirectory(prefix="gsw_style_") as tmp_dir:
+        tmp_ws = Path(tmp_dir)
+        report_path = tmp_ws / "style_check_report.json"
+        proc = _run_subscript(
+            [py, str(style_script), "--file", str(draft_abs), "--report", str(report_path)],
+            cwd=tmp_ws,
+        )
+        report: Optional[Dict[str, Any]] = None
+        if report_path.is_file():
+            try:
+                loaded = json.loads(report_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    report = loaded
+            except (OSError, UnicodeDecodeError, ValueError):
+                report = None
+
+    if report is None or not isinstance(report.get("files"), list) or not report["files"]:
+        if proc.returncode == 0:
+            raise GateEnvError(
+                f"style_checker.py returned 0 but style_check_report.json is unreadable or empty.",
+                "style_report_unreadable",
+            )
+        failure = {
+            "check": "style_checker",
+            "code": "style_check_failed",
+            "message": _summarize_output(proc),
+        }
+        return {"name": "style_checker", "ok": False, "rc": proc.returncode}, [failure]
+
+    file_rep = report["files"][0]
+    if not isinstance(file_rep, dict):
+        if proc.returncode == 0:
+            raise GateEnvError(
+                "style_checker.py report entry is not a JSON object.",
+                "style_report_unreadable",
+            )
+        failure = {
+            "check": "style_checker",
+            "code": "style_check_failed",
+            "message": _summarize_output(proc),
+        }
+        return {"name": "style_checker", "ok": False, "rc": proc.returncode}, [failure]
+
+    issues = [i for i in (file_rep.get("issues") or []) if isinstance(i, dict)]
+    issues_by_type: Dict[str, Dict[str, Any]] = {}
+    for issue in issues:
+        itype = issue.get("type")
+        if isinstance(itype, str) and itype not in issues_by_type:
+            issues_by_type[itype] = issue
+
+    hard_fail = bool(file_rep.get("hard_fail"))
+    raw_score = int(file_rep.get("score", 100))
+    methods_sec = is_methods_section(section, sec_obj)
+
+    failures: List[Dict[str, str]] = []
+    for ptype in HARD_PUNCT_TYPES:
+        if ptype in issues_by_type:
+            failures.append(
+                {
+                    "check": "style_checker",
+                    "code": ptype,
+                    "message": str(issues_by_type[ptype].get("detail") or ptype),
+                }
+            )
+
+    if "forbidden_ai_phrases" in issues_by_type:
+        failures.append(
+            {
+                "check": "style_checker",
+                "code": "forbidden_ai_phrases",
+                "message": str(
+                    issues_by_type["forbidden_ai_phrases"].get("detail")
+                    or "forbidden_ai_phrases detected"
+                ),
+            }
+        )
+
+    methods_bullet_exempt = False
+    effective_score = raw_score
+    if "bullet_points_in_prose" in issues_by_type:
+        if methods_sec:
+            if not hard_fail and "forbidden_ai_phrases" not in issues_by_type:
+                methods_bullet_exempt = True
+                effective_score = min(100, raw_score + METHODS_BULLET_PENALTY)
+        else:
+            failures.append(
+                {
+                    "check": "style_checker",
+                    "code": "bullet_points_in_prose",
+                    "message": str(
+                        issues_by_type["bullet_points_in_prose"].get("detail")
+                        or "bullet_points_in_prose detected"
+                    ),
+                }
+            )
+
+    if not failures:
+        if methods_bullet_exempt:
+            if effective_score < STYLE_SCORE_THRESHOLD:
+                failures.append(
+                    {
+                        "check": "style_checker",
+                        "code": "style_check_failed",
+                        "message": (
+                            f"Effective style score {effective_score} (raw {raw_score} + "
+                            f"{METHODS_BULLET_PENALTY} Methods bullet exemption) is below {STYLE_SCORE_THRESHOLD}."
+                        ),
+                    }
+                )
+        elif hard_fail or proc.returncode != 0 or raw_score < STYLE_SCORE_THRESHOLD:
+            failures.append(
+                {
+                    "check": "style_checker",
+                    "code": "style_check_failed",
+                    "message": _summarize_output(proc),
+                }
+            )
+
+    check_entry: Dict[str, Any] = {
+        "name": "style_checker",
+        "ok": len(failures) == 0,
+        "rc": proc.returncode,
+        "score": raw_score,
+    }
+    if methods_bullet_exempt:
+        check_entry["methods_bullet_exempt"] = True
+        check_entry["effective_score"] = effective_score
+    return check_entry, failures
+
+
+def _validate_common_inputs(
     *,
     root_arg: str,
     section_arg: str,
     file_arg: str,
-    min_words: int = 80,
-) -> Tuple[int, Dict[str, Any]]:
-    """Execute validation and deterministic checks.
+    min_words: int,
+    finalize: bool,
+    manual_release: Optional[str],
+) -> Dict[str, Any]:
+    """Validate common inputs for all three modes (exit 2 on failure; read-only)."""
+    if finalize and manual_release is not None:
+        raise GateEnvError(
+            "--finalize and --manual-release cannot be used together.",
+            "bad_arguments",
+        )
+    manual_reason: Optional[str] = None
+    if manual_release is not None:
+        manual_reason = manual_release.strip()
+        if not manual_reason:
+            raise GateEnvError(
+                "--manual-release requires a non-empty reason.",
+                "manual_reason_required",
+            )
 
-    Raises GateEnvError for exit-2 input/environment errors before touching
-    `<root>/.review_pass/`.
-    """
-    # Phase 1: Strict argument & environment validation (exit 2, read-only)
     section = validate_section_id(section_arg)
 
     if not isinstance(min_words, int) or min_words <= 0:
-        raise GateEnvError(f"Invalid --min-words {min_words}: must be > 0.")
+        raise GateEnvError(f"Invalid --min-words {min_words}: must be > 0.", "invalid_input")
 
     root = Path(root_arg).resolve()
     if not root.exists() or not root.is_dir():
-        raise GateEnvError(f"Invalid --root {root_arg!r}: directory does not exist.")
+        raise GateEnvError(
+            f"Invalid --root {root_arg!r}: directory does not exist.",
+            "invalid_input",
+        )
 
     draft = Path(file_arg)
     if not draft.exists() or not draft.is_file():
-        raise GateEnvError(f"Invalid --file {file_arg!r}: file does not exist.")
+        raise GateEnvError(
+            f"Invalid --file {file_arg!r}: file does not exist or is not a regular file.",
+            "invalid_input",
+        )
     if draft.suffix.lower() != ".md":
         raise GateEnvError(
-            f"Invalid --file {file_arg!r}: must have .md extension (got {draft.suffix!r})."
+            f"Invalid --file {file_arg!r}: must have .md extension (got {draft.suffix!r}).",
+            "invalid_input",
         )
     draft_abs = draft.resolve()
+
+    manuscripts_root = (root / "manuscripts").resolve()
+    try:
+        inside_rel = draft_abs.relative_to(manuscripts_root)
+    except ValueError:
+        raise GateEnvError(
+            f"Invalid --file {str(draft_abs)!r}: draft must reside inside {manuscripts_root}.",
+            "file_outside_manuscripts",
+        ) from None
+
+    if is_derived_manuscript_name(draft_abs.name):
+        raise GateEnvError(
+            f"Invalid --file {draft_abs.name!r}: derived manuscript files are forbidden.",
+            "derived_manuscript_forbidden",
+        )
+
+    try:
+        draft_bytes = draft_abs.read_bytes()
+        draft_text = draft_bytes.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GateEnvError(
+            f"Cannot read UTF-8 draft file {draft_abs}: {exc}",
+            "invalid_input",
+        ) from exc
+
+    if has_autogenerated_banner(draft_text):
+        raise GateEnvError(
+            f"Invalid --file {draft_abs.name!r}: AUTO-GENERATED derivative drafts are forbidden.",
+            "derived_manuscript_forbidden",
+        )
+
+    storyline_sections = load_storyline_sections(root)
+    all_section_ids = storyline_section_ids(storyline_sections)
+    if section not in all_section_ids:
+        raise GateEnvError(
+            f"Section {section!r} is not present in storyline.json sections.",
+            "section_not_in_storyline",
+        )
+
+    if not is_file_matched_to_section(draft_abs.name, section, all_section_ids):
+        raise GateEnvError(
+            f"Draft file {draft_abs.name!r} does not match section {section!r} in storyline.json; "
+            f"use manuscripts/{{Chapter}}_{{SectionID}}_{{Keyword}}.md without colliding section ids.",
+            "file_section_mismatch",
+        )
 
     marker_dir = (root / ".review_pass").resolve()
     marker_path = (marker_dir / f"{section}.json").resolve()
@@ -267,17 +1019,264 @@ def run_gate(
         marker_path.relative_to(root)
     except ValueError as exc:
         raise GateEnvError(
-            f"Resolved marker path escapes project root: {marker_path}"
+            f"Resolved marker path escapes project root: {marker_path}",
+            "invalid_input",
+        ) from exc
+
+    sec_obj = next(
+        (
+            item
+            for item in storyline_sections
+            if str(item.get("id") or item.get("section_id") or "").strip() == section
+        ),
+        None,
+    )
+
+    return {
+        "root": root,
+        "section": section,
+        "draft_abs": draft_abs,
+        "draft_bytes": draft_bytes,
+        "draft_text": draft_text,
+        "file_rel": "manuscripts/" + inside_rel.as_posix(),
+        "file_sha256": compute_bytes_sha256(draft_bytes),
+        "marker_path": marker_path,
+        "storyline_sections": storyline_sections,
+        "all_section_ids": all_section_ids,
+        "sec_obj": sec_obj,
+        "manual_reason": manual_reason,
+    }
+
+
+def _run_finalize(ctx: Dict[str, Any], checklist_arg: Optional[str]) -> Tuple[int, Dict[str, Any]]:
+    root: Path = ctx["root"]
+    section: str = ctx["section"]
+    file_rel: str = ctx["file_rel"]
+    file_sha256: str = ctx["file_sha256"]
+    marker_path: Path = ctx["marker_path"]
+
+    if not checklist_arg:
+        raise GateEnvError(
+            "--finalize requires --checklist <path to dod_checklist.json>.",
+            "checklist_unreadable",
+        )
+    checklist = Path(checklist_arg).resolve()
+    try:
+        loaded = json.loads(checklist.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ValueError("top level is not a JSON object")
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise GateEnvError(
+            f"Cannot read checklist {checklist}: {exc}",
+            "checklist_unreadable",
+        ) from exc
+
+    verifier = _locate_sibling_script(root, "delegate_review.py", "verifier_missing")
+
+    marker = _read_marker(marker_path) or {}
+    stage = marker.get("stage")
+    is_manual = marker.get("manual") is True or stage == "manual"
+    fingerprint_matches = marker.get("file_sha256") == file_sha256
+    base: Dict[str, Any] = {"section": section, "marker_path": str(marker_path)}
+
+    def refuse(code: str, message: str, **extra: Any) -> Tuple[int, Dict[str, Any]]:
+        return 1, {"ok": False, "passed": False, **base, "code": code, "message": message, **extra}
+
+    if is_manual and fingerprint_matches:
+        return 0, {"ok": True, "passed": True, "stage": "manual", **base}
+    if stage == "reviewed" and fingerprint_matches:
+        return 0, {
+            "ok": True,
+            "passed": marker.get("passed") is True,
+            "stage": "reviewed",
+            "mode": marker.get("mode", "section_gate_reviewed"),
+            **base,
+            "review": marker.get("review"),
+        }
+    if (stage in ("reviewed", "gate_passed", "manual") or is_manual) and not fingerprint_matches:
+        return refuse(
+            "draft_changed",
+            "The draft changed after section_gate passed. Run check mode again, then repeat the blind review.",
+        )
+    if stage != "gate_passed":
+        return refuse(
+            "gate_not_passed",
+            "No gate_passed marker for this section. Run section_gate check mode first.",
+        )
+
+    return_path = return_path_for_section(root, section)
+    try:
+        return_sha256 = compute_bytes_sha256(return_path.read_bytes())
+    except OSError as exc:
+        raise GateEnvError(
+            f"Blind review return file is not readable: {return_path} ({exc.strerror or exc})",
+            "return_missing",
+        ) from exc
+
+    py = sys.executable or "python3"
+    try:
+        proc = _run_subscript(
+            [
+                py,
+                str(verifier),
+                "verify",
+                "--checklist",
+                str(checklist),
+                "--gate",
+                REVIEW_GATE_ID,
+                "--return",
+                str(return_path),
+                "--workdir",
+                str(return_path.parent),
+            ],
+            cwd=root,
+        )
+    except GateEnvError as exc:
+        raise GateEnvError(str(exc), "verify_unusable") from exc
+
+    if proc.returncode not in (0, 1):
+        raise GateEnvError(
+            f"delegate_review.py verify could not judge the return file: {_summarize_output(proc)}",
+            "verify_unusable",
+        )
+    try:
+        summary = json.loads(proc.stdout)
+    except ValueError:
+        summary = None
+    if not isinstance(summary, dict):
+        raise GateEnvError(
+            f"delegate_review.py verify printed no JSON object: {_summarize_output(proc)}",
+            "verify_unusable",
+        )
+
+    verified_at = _utc_now()
+    if proc.returncode == 1:
+        try:
+            _append_review_audit(root, section, file_sha256, "fail", return_sha256, verified_at)
+        except OSError as exc:
+            raise GateEnvError(
+                f"Cannot append to SECTION_REVIEW_AUDIT.log: {exc}",
+                "audit_log_unwritable",
+            ) from exc
+        return refuse(
+            "review_failed",
+            "The blind review did not pass. Revise the draft, run check mode, then repeat the blind review.",
+            verify=summary,
+        )
+
+    review = {
+        "gate": REVIEW_GATE_ID,
+        "checked": summary.get("checked"),
+        "return_sha256": return_sha256,
+        "verified_at": verified_at,
+    }
+    marker_payload = {
+        "passed": True,
+        "stage": "reviewed",
+        "mode": "section_gate_reviewed",
+        "section": section,
+        "file": file_rel,
+        "file_sha256": file_sha256,
+        "word_count": marker.get("word_count"),
+        "min_words": marker.get("min_words"),
+        "checks": marker.get("checks"),
+        "review": review,
+        "timestamp": verified_at,
+    }
+
+    try:
+        existed, old_bytes = _snapshot_file(marker_path)
+    except OSError as exc:
+        raise GateEnvError(
+            f"Cannot snapshot existing marker {marker_path}: {exc}",
+            "marker_unwritable",
         ) from exc
 
     try:
-        draft_bytes = draft_abs.read_bytes()
-        draft_text = draft_bytes.decode("utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise GateEnvError(f"Cannot read draft file {draft_abs}: {exc}") from exc
+        _atomic_write_json(marker_path, marker_payload)
+    except OSError as exc:
+        raise GateEnvError(
+            f"Cannot write reviewed marker {marker_path}: {exc}",
+            "marker_unwritable",
+        ) from exc
 
-    # Phase 2: Deterministic single-section checks (exit 1 on failure)
-    file_sha256 = "sha256:" + hashlib.sha256(draft_bytes).hexdigest()
+    try:
+        _append_review_audit(root, section, file_sha256, "pass", return_sha256, verified_at)
+    except OSError as exc:
+        _restore_file_snapshot(marker_path, existed, old_bytes)
+        raise GateEnvError(
+            f"Cannot append to SECTION_REVIEW_AUDIT.log: {exc}",
+            "audit_log_unwritable",
+        ) from exc
+
+    out: Dict[str, Any] = {
+        "ok": True,
+        "passed": True,
+        "stage": "reviewed",
+        "mode": "section_gate_reviewed",
+        **base,
+        "review": review,
+    }
+    if summary.get("soft_flags"):
+        out["soft_flags"] = summary["soft_flags"]
+    return 0, out
+
+
+def _run_manual_release(ctx: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    root: Path = ctx["root"]
+    section: str = ctx["section"]
+    file_rel: str = ctx["file_rel"]
+    file_sha256: str = ctx["file_sha256"]
+    marker_path: Path = ctx["marker_path"]
+    reason: str = ctx["manual_reason"]
+
+    marker = _read_marker(marker_path) or {}
+    stage = marker.get("stage")
+    is_eligible_stage = stage in ("gate_passed", "reviewed", "manual") or marker.get("manual") is True
+    base: Dict[str, Any] = {"section": section, "marker_path": str(marker_path)}
+
+    def refuse(code: str, message: str) -> Tuple[int, Dict[str, Any]]:
+        return 1, {"ok": False, "passed": False, **base, "code": code, "message": message}
+
+    if not is_eligible_stage:
+        return refuse(
+            "gate_not_passed",
+            "No gate_passed, reviewed, or manual marker for this section. Run check mode first.",
+        )
+    if marker.get("file_sha256") != file_sha256:
+        return refuse(
+            "draft_changed",
+            "The draft changed after section_gate passed. Run check mode again.",
+        )
+
+    write_manual_release_marker_and_audit(
+        root=root,
+        section=section,
+        file_rel=file_rel,
+        file_sha256=file_sha256,
+        reason=reason,
+        marker_path=marker_path,
+    )
+    return 0, {
+        "ok": True,
+        "passed": True,
+        "stage": "manual",
+        **base,
+        "reason": reason,
+    }
+
+
+def _run_check_mode(ctx: Dict[str, Any], min_words: int) -> Tuple[int, Dict[str, Any]]:
+    root: Path = ctx["root"]
+    section: str = ctx["section"]
+    draft_abs: Path = ctx["draft_abs"]
+    draft_text: str = ctx["draft_text"]
+    file_rel: str = ctx["file_rel"]
+    file_sha256: str = ctx["file_sha256"]
+    marker_path: Path = ctx["marker_path"]
+    storyline_sections: List[Dict[str, Any]] = ctx["storyline_sections"]
+    sec_obj: Optional[Dict[str, Any]] = ctx["sec_obj"]
+
     prose = extract_prose(draft_text)
     word_count = count_words(prose)
 
@@ -285,8 +1284,9 @@ def run_gate(
     failures: List[Dict[str, str]] = []
 
     # Check 1: Non-empty & minimum word count
+    is_empty = (not draft_text.strip()) or (word_count == 0)
     wc_ok = True
-    if not draft_text.strip() or word_count == 0:
+    if is_empty:
         wc_ok = False
         failures.append(
             {
@@ -301,9 +1301,7 @@ def run_gate(
             {
                 "check": "non_empty_and_word_count",
                 "code": "below_min_words",
-                "message": (
-                    f"Section word count {word_count} is below minimum {min_words}."
-                ),
+                "message": f"Section word count {word_count} is below minimum {min_words}.",
             }
         )
     checks.append(
@@ -323,101 +1321,205 @@ def run_gate(
             {
                 "check": "placeholders",
                 "code": "placeholder_detected",
-                "message": (
-                    "Unresolved placeholder token(s) detected: "
-                    + ", ".join(placeholder_hits)
-                ),
+                "message": "Unresolved placeholder token(s) detected: " + ", ".join(placeholder_hits),
             }
         )
-    checks.append(
-        {
-            "name": "placeholders",
-            "ok": ph_ok,
-            "hits": placeholder_hits,
-        }
-    )
+    checks.append({"name": "placeholders", "ok": ph_ok, "hits": placeholder_hits})
 
-    # Check 3: AI forbidden 3 punctuation marks
-    punct_hits = check_ai_forbidden_punctuation(prose)
-    punct_ok = len(punct_hits) == 0
-    if not punct_ok:
-        for code, samples in punct_hits.items():
-            failures.append(
-                {
-                    "check": "ai_forbidden_punctuation",
-                    "code": code,
-                    "message": (
-                        f"Forbidden AI punctuation ({code}) detected: "
-                        + ", ".join(repr(s) for s in samples)
-                    ),
-                }
-            )
-    checks.append(
-        {
-            "name": "ai_forbidden_punctuation",
-            "ok": punct_ok,
-            "hits": punct_hits,
-        }
-    )
+    # Check 3: style_checker (short-circuit on empty content)
+    if is_empty:
+        checks.append(
+            {
+                "name": "style_checker",
+                "ok": True,
+                "skipped": True,
+                "reason": "empty_content",
+            }
+        )
+    else:
+        style_check, style_failures = _run_style_check(root, draft_abs, section, sec_obj)
+        checks.append(style_check)
+        failures.extend(style_failures)
 
-    try:
-        file_rel = draft_abs.relative_to(root).as_posix()
-    except ValueError:
-        file_rel = str(draft_abs)
+    # Check 4: claim_evidence
+    claim_res = check_section_claim_evidence(root, section, storyline_sections)
+    if claim_res.get("env_error"):
+        raise GateEnvError(
+            str(claim_res.get("message") or "Claim evidence environment error."),
+            str(claim_res.get("code") or "invalid_input"),
+        )
+    claim_check: Dict[str, Any] = {
+        "name": "claim_evidence",
+        "ok": bool(claim_res.get("ok")),
+    }
+    if claim_res.get("skipped"):
+        claim_check["skipped"] = True
+        claim_check["reason"] = claim_res.get("reason")
+    if "checked_rows" in claim_res:
+        claim_check["checked_rows"] = claim_res["checked_rows"]
+    if not claim_res.get("ok"):
+        claim_check["code"] = claim_res.get("code")
+        failures.append(
+            {
+                "check": "claim_evidence",
+                "code": str(claim_res.get("code") or "claim_evidence_blocked"),
+                "message": str(claim_res.get("message") or "Claim evidence check failed."),
+            }
+        )
+    checks.append(claim_check)
 
-    # Phase 3: Atomic marker write on pass OR atomic stale-marker removal on fail
-    if not failures:
-        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        marker_payload = {
-            "passed": True,
-            "mode": "deterministic_section_gate",
-            "section": section,
-            "file": file_rel,
-            "file_sha256": file_sha256,
-            "word_count": word_count,
-            "min_words": min_words,
-            "checks": checks,
-            "timestamp": ts,
-        }
-        _atomic_write_json(marker_path, marker_payload)
-        return 0, {
-            "ok": True,
-            "passed": True,
-            "mode": "deterministic_section_gate",
+    # Phase 3: Marker disposition
+    existing = _read_marker(marker_path) or {}
+    fingerprint_matches = existing.get("file_sha256") == file_sha256
+    manual_kept = (existing.get("manual") is True or existing.get("stage") == "manual") and fingerprint_matches
+    return_path = return_path_for_section(root, section)
+
+    if failures:
+        stale_removed = False if manual_kept else _remove_marker_if_exists(marker_path)
+        return 1, {
+            "ok": False,
+            "passed": False,
+            "stage": "manual" if manual_kept else "failed",
             "section": section,
             "file": file_rel,
             "file_sha256": file_sha256,
             "word_count": word_count,
             "min_words": min_words,
             "marker_path": str(marker_path),
+            "stale_marker_removed": stale_removed,
+            "checks": checks,
+            "failures": failures,
+        }
+
+    if manual_kept:
+        return 0, {
+            "ok": True,
+            "passed": True,
+            "stage": "manual",
+            "review_required": False,
+            "section": section,
+            "file": file_rel,
+            "file_sha256": file_sha256,
+            "word_count": word_count,
+            "min_words": min_words,
+            "marker_path": str(marker_path),
+            "return_path": str(return_path),
             "stale_marker_removed": False,
             "checks": checks,
             "failures": [],
-            "timestamp": ts,
+            "timestamp": existing.get("timestamp"),
         }
 
-    stale_removed = _remove_marker_if_exists(marker_path)
-    return 1, {
-        "ok": False,
+    if fingerprint_matches and existing.get("stage") in ("gate_passed", "reviewed"):
+        cur_stage = existing["stage"]
+        cur_passed = existing.get("passed") is True
+        out_existing: Dict[str, Any] = {
+            "ok": True,
+            "passed": cur_passed,
+            "stage": cur_stage,
+            "mode": existing.get(
+                "mode",
+                "section_gate_reviewed" if cur_stage == "reviewed" else "section_gate_checked",
+            ),
+            "review_required": cur_stage == "gate_passed",
+            "section": section,
+            "file": file_rel,
+            "file_sha256": file_sha256,
+            "word_count": word_count,
+            "min_words": min_words,
+            "marker_path": str(marker_path),
+            "return_path": str(return_path),
+            "stale_marker_removed": False,
+            "checks": checks,
+            "failures": [],
+            "timestamp": existing.get("timestamp"),
+        }
+        if cur_stage == "reviewed" and existing.get("review") is not None:
+            out_existing["review"] = existing["review"]
+        return 0, out_existing
+
+    # First pass or pass after draft revision: clean stale return file and write stage="gate_passed".
+    try:
+        return_path.parent.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(str(return_path)):
+            os.unlink(str(return_path))
+    except OSError as exc:
+        raise GateEnvError(
+            f"Cannot clear stale blind review return file {return_path}: {exc}",
+            "return_cleanup_failed",
+        ) from exc
+
+    ts = _utc_now()
+    marker_payload = {
         "passed": False,
-        "mode": "deterministic_section_gate",
+        "stage": "gate_passed",
+        "mode": "section_gate_checked",
+        "section": section,
+        "file": file_rel,
+        "file_sha256": file_sha256,
+        "word_count": word_count,
+        "min_words": min_words,
+        "checks": checks,
+        "timestamp": ts,
+    }
+    try:
+        _atomic_write_json(marker_path, marker_payload)
+    except OSError as exc:
+        raise GateEnvError(
+            f"Cannot write gate_passed marker {marker_path}: {exc}",
+            "marker_unwritable",
+        ) from exc
+
+    return 0, {
+        "ok": True,
+        "passed": False,
+        "stage": "gate_passed",
+        "mode": "section_gate_checked",
+        "review_required": True,
         "section": section,
         "file": file_rel,
         "file_sha256": file_sha256,
         "word_count": word_count,
         "min_words": min_words,
         "marker_path": str(marker_path),
-        "stale_marker_removed": stale_removed,
+        "return_path": str(return_path),
+        "stale_marker_removed": False,
         "checks": checks,
-        "failures": failures,
+        "failures": [],
+        "timestamp": ts,
     }
+
+
+def run_gate(
+    *,
+    root_arg: str,
+    section_arg: str,
+    file_arg: str,
+    min_words: int = 80,
+    finalize: bool = False,
+    checklist_arg: Optional[str] = None,
+    manual_release: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    ctx = _validate_common_inputs(
+        root_arg=root_arg,
+        section_arg=section_arg,
+        file_arg=file_arg,
+        min_words=min_words,
+        finalize=finalize,
+        manual_release=manual_release,
+    )
+    if finalize:
+        return _run_finalize(ctx, checklist_arg)
+    if manual_release is not None:
+        return _run_manual_release(ctx)
+    return _run_check_mode(ctx, min_words)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Deterministic single-section gate for general-sci-writing "
-            "(issues or revokes .review_pass/<section>.json)."
+            "Two-stage per-section gate for general-sci-writing "
+            "(deterministic check -> blind-review finalize or manual release)."
         )
     )
     parser.add_argument("--root", required=True, help="Project root directory")
@@ -425,7 +1527,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--section", required=True, help="Storyline section ID (e.g. methods_2.1)"
     )
     parser.add_argument(
-        "--file", required=True, help="Path to target section markdown file (.md)"
+        "--file", required=True, help="Path to target section markdown file under manuscripts/"
     )
     parser.add_argument(
         "--min-words",
@@ -437,7 +1539,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--json",
         action="store_true",
         dest="as_json",
-        help="Emit structured JSON report on stdout (always enabled for machine consumption)",
+        help="Emit structured JSON on stdout (exit 2 also emits single-line JSON)",
+    )
+    parser.add_argument(
+        "--finalize",
+        action="store_true",
+        help="Finalize mode: verify blind-review return file and sign marker off",
+    )
+    parser.add_argument(
+        "--checklist",
+        default=None,
+        help="Path to dod_checklist.json (required with --finalize)",
+    )
+    parser.add_argument(
+        "--manual-release",
+        default=None,
+        metavar="REASON",
+        help="Manual release mode: user-authorized skip of blind review after check mode passed",
     )
     args = parser.parse_args(argv)
 
@@ -447,13 +1565,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             section_arg=args.section,
             file_arg=args.file,
             min_words=args.min_words,
+            finalize=args.finalize,
+            checklist_arg=args.checklist,
+            manual_release=args.manual_release,
         )
     except GateEnvError as exc:
-        print(f"SECTION_GATE_ERROR: {exc}", file=sys.stderr)
+        msg = " ".join(str(exc).split())
+        print(f"SECTION_GATE_ERROR: {exc.code}: {msg}", file=sys.stderr)
         if args.as_json:
             print(
                 json.dumps(
-                    {"ok": False, "passed": False, "error": str(exc)},
+                    {
+                        "ok": False,
+                        "passed": False,
+                        "code": exc.code,
+                        "error": msg,
+                    },
                     ensure_ascii=False,
                 )
             )
