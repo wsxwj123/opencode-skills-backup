@@ -1,6 +1,6 @@
 ---
 name: reviewer-simulator
-version: 2.31.0
+version: 2.32.0
 description: 用于模拟高标准学术同行评审，对医学、生物、药学等领域的稿件执行法医式核查、目标期刊契合度评估与证据锚定式批评，输出结构化中文审稿报告（HTML 格式，写入用户当前工作目录）。每项批评须锚定稿件中的具体位置与证据，不作泛泛评述。触发词：模拟审稿、帮我审稿、预审、审稿报告、做reviewer、审一下这篇文章、投稿前自查、审稿人会怎么挑刺、这篇能不能中、peer review、simulate reviewer、review manuscript。路由说明：本技能模拟审稿人撰写审稿意见，针对已收到的审稿意见撰写回复应使用 reviewer-response-sci。
 ---
 
@@ -27,20 +27,20 @@ description: 用于模拟高标准学术同行评审，对医学、生物、药�
 2. **证据锚点唯一口径**：每条批评必须附**可逐字回引的原文片段**（quote 优先于页码/图号）；**严禁编造页码、图号、表号或章节号**，无法确证时写"（位置：作者请自查 X 节）"，缺证据则直写证据缺失。
 3. **数字评分禁令**：禁止任何数字打分或量化评级，仅使用四档定性结论（`拒稿` / `大修` / `小修` / `接收`）。
 4. **实事求是禁凑数**：有多少问题说多少问题，不设目标条数、不拉平致命伤与排版小瑕疵权重。
-5. **CRITICAL 阻断逻辑**：凡 R2 魔鬼代言人或核心审计发现动摇核心结论的 CRITICAL 级漏洞或不可挽救的 Type C 硬伤，最终结论**严禁为"接收"**（可补救最高"大修"，不可修复判"拒稿"），且须在第十节判定依据中指名触发原因与证据锚点。
+5. **CRITICAL 阻断逻辑**：凡 R4 魔鬼代言人或核心审计发现动摇核心结论的 CRITICAL 级漏洞或不可挽救的 Type C 硬伤，最终结论严禁为接收（可补救最高大修，不可修复判拒稿），且须在第十节判定依据中指名触发原因与证据锚点。
 
 ---
 
-## 5 阶段主流程与子代理预算账本（硬顶 5 次）
+## 5 阶段主流程与盲评复查规程
 
-| 阶段 | 核心动作与必需按需文档 | 子代理配额 | 硬停关卡 |
+| 阶段 | 核心动作与必需按需文档 | 子代理安排 | 硬停关卡 |
 |---|---|---|---|
 | **Stage 1** | 明确输入（含可选 SI）、开场监工卡、稿件类型识别、环境预检与初始化 | `0` 次 | 必填三项缺失阻断 |
-| **Stage 2** | 全文通读三点初判 + 外部基准串行检索与引文核验（读 `references/review-panel-and-anchors.md`、`references/review-verification.md`） | `0` 次 | — |
-| **Stage 3** | 4+1 静态锚提取（含第 5 锚 `si_index.py`）+ **3 人专业评审团**并发盲评（读 `references/review_rubric.md`、`references/review-panel-and-anchors.md`） | **`3` 次**（R1/R2/R3） | — |
-| **Stage 4** | 正向语义统一事实核查（`scripts/fact_verify.py`，含零疑点旁路）+ **核心批评核对**（读 `references/review-verification.md`） | **`0–1` 次**（零疑点为 0） | **硬人肉关 1：核心批评核对·必停** |
-| **Stage 5** | 生成 13 节中文 HTML（接入 Type A/B/C 抢救矩阵）+ 产前三大脚本门禁 + `report-dod` 独立盲检（读 `references/review-report-spec.md`、`references/dod_checklist.json`） | **`1` 次**（DoD 盲检） | **硬人肉关 2：DoD 停** |
-| **合计** | — | **总计 ≤ `5` 次** | 2 个必停人肉关 |
+| **Stage 2** | 全文通读三点初判与外部基准串行检索及引文核验（读 `references/review-panel-and-anchors.md`、`references/review-verification.md`） | `0` 次 | 无 |
+| **Stage 3** | 4+1 静态锚提取（含第 5 锚 `si_index.py`）与 **4 人专业评审团**并发盲评（读 `references/review_rubric.md`、`references/review-panel-and-anchors.md`） | **`4` 次**（R1、R2、R3、R4） | 无 |
+| **Stage 4** | 正向语义统一事实核查（`scripts/fact_verify.py`，含零疑点旁路与证据回查）与核心批评人工核对（读 `references/review-verification.md`） | **`0 至 1` 次**（未通过修改后复查上限 1 次） | **硬人肉关 1（核心批评与 uncertain 核对必停）** |
+| **Stage 5** | 写入草稿 HTML、产前三大脚本门禁、`report-dod` 独立盲检与 `finalize_report.py` 交付封口（读 `references/review-report-spec.md`、`references/dod_checklist.json`） | **`1` 次**（未通过修改后复查上限 1 次） | **硬人肉关 2（DoD 确认必停）** |
+| **说明** | 取消全流程子代理总次数硬顶，任一盲检未通过时修改后最多复查 1 次，仍未通过则停下交由用户裁决 | 按需并发与上限 1 次复查 | 保留 2 个必停人肉关 |
 
 ---
 
@@ -81,7 +81,7 @@ description: 用于模拟高标准学术同行评审，对医学、生物、药�
 
 ---
 
-### Stage 3：4+1 静态锚提取与 3 人专业评审团并发盲评
+### Stage 3：4+1 静态锚提取与 4 人专业评审团并发盲评
 
 执行前 Read `references/review-panel-and-anchors.md`（第二至四节）与 `references/review_rubric.md`：
 
@@ -96,14 +96,15 @@ description: 用于模拟高标准学术同行评审，对医学、生物、药�
    ```bash
    python "$SKILL_DIR/scripts/si_index.py" --supplementary <SI文件> --manuscript <稿件> --project-root "$WORKROOT"
    ```
-   产出 `$WORKROOT/supplementary_index.json`（含 `has_methods_section`、`figures`、`tables`、`missing_in_si`、`si_methods_missing`），作为跨文件核查唯一权威真值；退出码 2 时停下按 `references/review-panel-and-anchors.md` 第二节处理。
+   产出 `$WORKROOT/supplementary_index.json`（含 `has_methods_section`、`figures`、`tables`、`missing_in_si`、`si_methods_missing`），作为跨文件核查唯一权威真值。单类零识别或格式异常返回退出码 2 时停下，按 `references/review-panel-and-anchors.md` 第二节处理。
 
-2. **并发派出 3 人专业评审团（3 次独立上下文子代理，禁止主 agent 自评）**：
-   - **R1（方法学与统计）**：设计/对照/效能/统计 7 项 + 数值一致性（`numeric_candidates.json`）+ 方法学交代完整性（`methods_terms.json` + 可选 `supplementary_index.json`）。
-   - **R2（领域新颖性与魔鬼代言人）**：期刊契合度/科学增量 + 五类魔鬼代言人对抗审查（致命结论漏洞标 `CRITICAL` 阻断接收）+ 科学事实硬错排查。
-   - **R3（法医级一致性与合规审计）**：交叉引用与 SI 附图/附表虚引（`outline.json` + 可选 `supplementary_index.json`）、术语异名混用（`abbreviation_index.json`，其中 `duplicate_definition` 由主会话确定性软直报）、图文/参考文献完整性、AIGC 痕迹（禁估百分比；无原图须声明不核像素造假）与合规透明度 7 项。
-   - **要求**：三名子代理互不共享上下文、不给总体 verdict；按统一 JSON 返回 `findings`（含 `Type A / Type B / Type C` 抢救分级）与待核事实清单 `fact_claims`。
-   - **盲评降级告警**：若环境无法派出真正独立的子代理，严禁同一 AI 自问自答冒充盲评，须明确告知用户"本环境盲评不可靠，请亲自复核核心批评证据"。
+2. **并发派出 4 人专业评审团（4 次独立上下文子代理，禁止主 agent 自评）**：
+   - **R1（方法学与统计）**：设计、对照、效能与统计 7 项，叠加数值一致性（`numeric_candidates.json`）与方法学交代完整性（`methods_terms.json` 与可选 `supplementary_index.json`）。
+   - **R2（领域新颖性与科学事实）**：目标期刊契合度、科学增量、检索证据门下的文献对比，以及定律、公式、单位与剂量硬错排查。
+   - **R3（法医级一致性与合规审计）**：交叉引用与补充图表虚引（`outline.json` 与可选 `supplementary_index.json`）、术语异名混用（`abbreviation_index.json`，其中 `duplicate_definition` 由主会话确定性软直报）、图文与参考文献完整性、AIGC 痕迹（禁估百分比，无原图须声明不核像素造假）与合规透明度 7 项。
+   - **R4（独立魔鬼代言人）**：仅读稿件全文、目标期刊与领域、已核验外部文献摘要及 `references/review_rubric.md` 第八节，与前三名审稿人上下文完全隔离。站在否定核心结论立场执行五类对抗审查，动摇核心结论的漏洞标 `CRITICAL` 阻断接收。
+   - **汇总与共现提级**：四名子代理互不共享上下文且不给总体结论，按统一 JSON 返回 `findings`（含 `Type A / Type B / Type C` 分级）与待核清单 `fact_claims`。主会话汇总时执行多审稿人共现提级，同一实质缺陷被两名及以上独立审稿人发现时自动上调严重度一档。
+   - **盲评降级告警**：若环境无法派出真正独立的子代理，严禁同一 AI 自问自答冒充盲评，须明确告知用户本环境盲评不可靠并请用户亲自复核核心批评证据。
 
 ---
 
@@ -111,36 +112,36 @@ description: 用于模拟高标准学术同行评审，对医学、生物、药�
 
 执行前 Read `references/review-verification.md`（第二节）：
 
-1. **统一事实核查（`scripts/fact_verify.py`，0–1 次独立盲检子代理）**：
-   - 主会话汇总 R1/R2/R3 产出的全部待核事实疑点（`xref`/`numeric`/`methods`/`si`/`term`/`science`），合成 `$WORKROOT/fact_verify_claims.json`。
-   - **零疑点旁路**：若待核疑点为 0 条，合法跳过 `fact_verify.py`（不传空 `items: []`），并在报告第二节技术审计中显式注明"待核疑点为 0 条，免执行二次事实核查"。
+1. **统一事实核查（`scripts/fact_verify.py`，0 至 1 次独立盲检子代理）**：
+   - 主会话汇总 4 人评审团（R1 至 R4）产出的全部待核事实疑点，合成 `$WORKROOT/fact_verify_claims.json`。
+   - **零疑点旁路**：若待核疑点为 0 条，合法跳过 `fact_verify.py`（不传空数组），并在报告第二节技术审计中注明待核疑点为 0 条且免执行二次事实核查。
    - **疑点 ≥1 条时**：
-     1. 生成盲检任务包（自动剥离 `severity`/`reasoning`/`finding`/`recommendation` 等带节奏字段）：
+     1. 生成盲检任务包（自动清理旧 `.fact_verify_return.json`、按类别内联逐字判据与 `xref` 防同源漏抽隔离、剥离带节奏字段并写出 `.fact_verify_meta.json` 绑定源文件指纹）：
         `python "$SKILL_DIR/scripts/fact_verify.py" pack --claims "$WORKROOT/fact_verify_claims.json" --manuscript <稿件> --workdir "$WORKROOT" [--supplementary <SI>] [--anchors ...]`
-     2. 派 **1 名独立盲检子代理**仅据原稿/SI/静态锚裁决正向小写三态 `confirmed` / `refuted` / `uncertain`（严拒大写与旧反极性 `pass`/`fail`/`na`），附逐字原文证据写回 `$WORKROOT/.fact_verify_return.json`。提供 SI 时须严格执行修正后的 `(2b)` 跨文件核验规则，禁止无条件剔除 `si_methods_missing` 或 `missing_in_si` 虚引指控。
-     3. 校验落盘：`python "$SKILL_DIR/scripts/fact_verify.py" verify --claims "$WORKROOT/fact_verify_claims.json" --workdir "$WORKROOT" --out "$WORKROOT/fact_verify_report.json"`。结构合规恒 **exit 0**：`confirmed` 保留进核心问题，`refuted` 剔除备查，`uncertain` 标存疑请作者澄清；exit 1（`FACT_VERIFY_FAILED`）按 fail-closed 重跑或拦下。
+     2. 派 **1 名独立盲检子代理**仅据原稿、SI 与允许静态锚裁决小写三态 `confirmed`、`refuted`、`uncertain`，附逐字原文证据（否定性结论须先附主文引用句或结果句原句）写回 `$WORKROOT/.fact_verify_return.json`。提供 SI 时须执行修正后的 `(2b)` 跨文件规则。
+     3. 校验落盘：`python "$SKILL_DIR/scripts/fact_verify.py" verify --claims "$WORKROOT/fact_verify_claims.json" --workdir "$WORKROOT" --out "$WORKROOT/fact_verify_report.json"`。脚本会校验绑定指纹并按类别隔离回查原文证据。退出码 0 时，`confirmed` 保留进核心问题，`refuted` 剔除备查，`uncertain` 归入 `disposition.manual_review_required_ids` 且不默认进入报告。退出码 1（`FACT_VERIFY_FAILED`）时按失败项修改并重跑，复查上限 1 次，仍未通过则停下向用户说明原因并等待指令。退出码 2 时按 stderr 恢复命令重跑 `pack`。
 
-2. **🛑 硬人肉关 1：核心批评核对·必停（出报告前）**：
-   把每条 `CRITICAL` / `MAJOR` 核心批评连同**逐字原文片段**摆给用户，询问："这几条批评引用的原文你能在稿子里找到吗？解读有没有曲解？"待用户核对确认后，方可进入 Stage 5 生成报告。
+2. **硬人肉关 1（核心批评与 uncertain 核对必停，出报告前）**：
+   把每条 `CRITICAL` 与 `MAJOR` 核心批评连同逐字原文片段摆给用户核对，同时单独列出全部 `uncertain` 条目与现有依据。`uncertain` 条目仅经用户明确确认后才写入报告，写入时须标注稿内证据不足且需作者澄清，不得作为硬批评下结论。待用户确认后方可进入 Stage 5。
 
 ---
 
-### Stage 5：生成中文 HTML 报告、产前硬门禁与 DoD 独立盲检
+### Stage 5：草稿生成、产前脚本门禁、DoD 盲检与交付封口
 
 执行前 Read `references/review-report-spec.md` 与 `references/review-verification.md`（第三节）：
 
-1. **生成报告**：基于只读模板 `assets/report_template.html`，按 13 节结构与 21 占位符映射表写出 `$WORKROOT/report_YYYYMMDD_[关键词].html`。第七节核心缺陷全部标注 R1/R2/R3 归口标签与 **Type A / Type B / Type C 抢救修复矩阵**；第十三节默认呈现抢救修复优先级与 `reviewer-response-sci` 技能路由说明（不强制代写逐条回复）。
-2. **产前三大脚本门禁（依次执行）**：
-   - `python "$SKILL_DIR/scripts/validate_report_html.py" <报告HTML路径>`（硬门禁：21 占位符零残留、VERDICT 与 CLASS 一致）
-   - `python "$SKILL_DIR/scripts/scan_report_humanize.py" <报告HTML路径>`（硬门禁：禁套话主干 + 破折号/scare quotes/解释性冒号三禁；豁免 HTML 属性结构双引号）
-   - `python "$SKILL_DIR/scripts/proofread_report.py" <报告HTML路径>`（软体检，恒 exit 0）
-   - 前两条任一失败不得静默改完直接交付，须向用户报告具体失败项；脚本不可用时须在报告头部注明人工核查声明。
-3. **DoD 独立盲检（1 次子代理，以 `references/dod_checklist.json` gate=`report-dod` 13 项为唯一真源）**：
-   - `python "$SKILL_DIR/scripts/delegate_review.py" pack --checklist "$SKILL_DIR/references/dod_checklist.json" --gate report-dod --workdir "$WORKROOT" --files <报告HTML路径> <原稿路径> [SI路径] [literature_index.json]`
-   - 派 **1 名独立盲检子代理**（无本次审稿上下文）逐项核验并返回 JSON 数组（派不出独立子代理时按降级告警交回用户人工核验）。
-   - `python "$SKILL_DIR/scripts/delegate_review.py" verify --checklist "$SKILL_DIR/references/dod_checklist.json" --gate report-dod --return <返回.json>`；**必须 exit 0**（含 A1/A2/B1–B11），未过不得出具报告。
-4. **🛑 硬人肉关 2：DoD 停（交付确认）**：
-   `verify` exit 0 后仍须停下，向用户逐项展示 DoD 结论（尤其 verdict 档位与对应致命伤锚点），等待用户确认后才声明"审稿报告完成"。
+1. **写入独立草稿路径**：基于只读模板 `assets/report_template.html`，按 13 节结构与 21 占位符映射表先写出独立草稿（如 `$WORKROOT/.report_draft.html`），不得直接占用正式交付文件名 `$WORKROOT/report_YYYYMMDD_[关键词].html`。第七节核心缺陷标注 R1、R2、R3、R4 归口标签与抢救修复矩阵；第十三节默认呈现抢救优先级与 `reviewer-response-sci` 路由说明。
+2. **产前三大脚本门禁（针对草稿 HTML 依次执行）**：
+   - `python "$SKILL_DIR/scripts/validate_report_html.py" "$WORKROOT/.report_draft.html"`（硬门禁，校验 21 占位符与结论一致）
+   - `python "$SKILL_DIR/scripts/scan_report_humanize.py" "$WORKROOT/.report_draft.html"`（硬门禁，拦截套话主干、装饰破折号、强调引号与解释性冒号）
+   - `python "$SKILL_DIR/scripts/proofread_report.py" "$WORKROOT/.report_draft.html"`（软体检，恒退出码 0）
+   - 前两条任一失败不得静默修改直接交付，须向用户说明失败项与位置并等待用户指令；脚本不可用时须在报告头部注明人工核查声明。
+3. **DoD 独立盲检与交付封口（以 `references/dod_checklist.json` gate=`report-dod` 13 项为唯一真源）**：
+   - 打包并绑定草稿指纹：`python "$SKILL_DIR/scripts/finalize_report.py" pack-dod --draft "$WORKROOT/.report_draft.html" --manuscript <原稿路径> --workdir "$WORKROOT" [--supplementary <SI路径>] [--literature-index "$WORKROOT/data/literature_index.json"]`。该命令清理旧返回、写出 `.report_dod_meta.json`，内部调用 `python "$SKILL_DIR/scripts/delegate_review.py" pack --checklist "$SKILL_DIR/references/dod_checklist.json" --gate report-dod --workdir "$WORKROOT" --files <草稿HTML路径> <原稿路径> [SI路径] [literature_index.json]`。
+   - 派 **1 名独立盲检子代理**（无本次审稿上下文）逐项核验并写回 `$WORKROOT/.review_return_report-dod.json`（派不出独立子代理时按降级告警交回用户人工核验）。
+   - 执行交付封口：`python "$SKILL_DIR/scripts/finalize_report.py" deliver --draft "$WORKROOT/.report_draft.html" --output "$WORKROOT/report_YYYYMMDD_[关键词].html" --workdir "$WORKROOT"`。脚本复核草稿指纹、返回路径与时间戳以及全部三道硬门禁，全通过后二进制原子写出正式交付 HTML。任一门禁失败（退出码 1）时修改草稿后最多复查 1 次，仍未通过则停下交由用户裁决。
+4. **硬人肉关 2（DoD 确认必停）**：
+   `deliver` 返回退出码 0 后仍须停下，向用户逐项展示 DoD 结论与推荐档位致命伤锚点，等待用户确认后才声明审稿报告完成。
 
 ---
 

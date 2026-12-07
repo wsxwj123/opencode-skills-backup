@@ -12,7 +12,7 @@
    - CS / AI / 工程 / 物理 / 跨学科 / 预印本 / PubMed 无结果回退 → **使用 paper-search MCP**（arXiv、PubMed、Crossref、Semantic Scholar 等工具）。
 2. **严禁工具**：任何情况下**禁止使用 `tavily`、`websearch`、`openalex`（pyalex）**做学术文献检索。
 3. **串行执行**：全部检索调用必须串行执行，禁止并行，每次间隔 ≥1 秒。
-4. **检索→门禁衔接**：命中的每篇外部文献必须将 `source_provider`、`source_id`、`title`、`doi`/`pmid` 写入 `$WORKROOT/data/literature_index.json`，再跑 `citation_guard.py`。
+4. **引文溯源与门禁衔接**：命中的每篇外部文献必须完整记录 `source_provider`、`source_id`、`title` 与 `doi` 或 `pmid`，先写入 `$WORKROOT/data/literature_index.json` 再运行 `citation_guard.py`。缺 `source_provider` 或 `source_id` 的文献不得作为已溯源依据写入报告。
 
 ### 2. SEARCH_EVIDENCE_GATE（检索证据门）
 凡属**"不新颖 / 已有高度相似研究 / 与已发表文献矛盾"**三类批评，必须先执行真实检索并在报告中留痕：写明检索工具、检索式、核查日期（`YYYY-MM-DD`）及具名文献（标题 + DOI/PMID，已过 `citation_guard.py`）。
@@ -38,17 +38,17 @@ python "$SKILL_DIR/scripts/citation_guard.py" \
 
 ## 二、Stage 4：正向语义统一事实核查（`scripts/fact_verify.py`）
 
-3 人评审团（R1/R2/R3）产出的全部待核事实疑点（覆盖 `xref`、`numeric`、`methods`、`si`、`term`、`science` 六类），统一合并为单份 `$WORKROOT/fact_verify_claims.json`，**仅派 1 次独立盲检子代理**通过 `scripts/fact_verify.py` 完成事实核实，彻底消除旧版四次反极性核查的上下文浪费与退出码语义冲突。
+4 人评审团（R1、R2、R3、R4）产出的全部待核事实疑点（覆盖 `xref`、`numeric`、`methods`、`si`、`term`、`science` 六类），统一合并为单份 `$WORKROOT/fact_verify_claims.json`，通过 `scripts/fact_verify.py` 委托独立盲检子代理完成事实核实。校验未通过时修改后复查上限 1 次，仍未通过则停下交由用户裁决。
 
 ### 1. 零疑点工作流旁路
-若 3 人评审团经汇总后**待核事实疑点为 0 条**（无需二次查证的悬空引用、数值矛盾、方法漏写、SI 虚引、术语混写或硬科学错误）：
-- **合法跳过 `fact_verify.py`**（不要向 `fact_verify.py pack` 传入空 `items: []`，空数组属于非法输入会返回 exit 2）；
-- 在审稿报告第二节技术合规性审计中显式注明：**"3 人评审团待核事实疑点为 0 条，已按零疑点旁路规程免执行二次事实核查。"**
+若 4 人评审团经汇总后待核事实疑点为 0 条：
+- 合法跳过 `fact_verify.py`（不得向 `pack` 传入空数组 `items: []`，空数组返回退出码 2）。
+- 在审稿报告第二节技术合规性审计中注明 4 人评审团待核事实疑点为 0 条且按零疑点旁路规程免执行二次事实核查。
 
-### 2. 清单合成与盲检字段隔离（`pack`）
+### 2. 清单合成、旧返回清理与会话绑定（`pack`）
 当疑点 ≥1 条时，主会话生成 `$WORKROOT/fact_verify_claims.json`（`schema_version: "1.0"`，`items` 每项含 `id`、`category`、`claim`、`source_location`、`evidence_needed`）。多值数值矛盾（≥3 处数值）拆为两两配对条目分别核查。
 
-执行 `pack`（提供 SI 时必须传入 `--supplementary` 与 `--anchors "$WORKROOT/supplementary_index.json"`）：
+执行 `pack`（提供补充材料时必须传入 `--supplementary` 与 `--anchors "$WORKROOT/supplementary_index.json"`）：
 
 ```bash
 python "$SKILL_DIR/scripts/fact_verify.py" pack \
@@ -59,28 +59,28 @@ python "$SKILL_DIR/scripts/fact_verify.py" pack \
   [--anchors "$WORKROOT/outline.json" "$WORKROOT/numeric_candidates.json" "$WORKROOT/supplementary_index.json"]
 ```
 
-- **盲检隔离保证**：`fact_verify.py pack` 仅按白名单输出中性字段，强制剥离 `severity`、`reasoning`、`finding`、`recommendation` 等带节奏字段，产出 `$WORKROOT/.fact_verify_pack.md`。
-- 派 **1 名独立盲检子代理**（零审稿上下文），仅依据任务包列出的原稿、SI 与静态锚，逐条裁决并写出 JSON 数组到 `$WORKROOT/.fact_verify_return.json`。
+- **盲检隔离与自动内联判据**：`fact_verify.py pack` 按白名单剥离 `severity`、`reasoning`、`finding`、`recommendation`，按本次出现的 `category` 自动内联全部对应逐字判据，并对 `xref` 显式写入防同源漏抽隔离指令。
+- **旧返回清理与指纹绑定**：`pack` 先验证全部输入格式（`.md`、`.markdown`、`.txt`、`.docx` 与 `.json` 静态锚）与路径冲突，随后删除同工作目录旧 `.fact_verify_return.json`，再原子写出 `$WORKROOT/.fact_verify_pack.md` 与 `$WORKROOT/.fact_verify_meta.json`（记录全部绑定输入路径与 SHA-256 指纹）。
+- 派 **1 名独立盲检子代理**（零审稿上下文），仅依据任务包列出的原稿、补充材料与允许静态锚逐条裁决并写出 JSON 数组至 `$WORKROOT/.fact_verify_return.json`。
 
-### 3. 各类疑点核查准则与修正后的 `(2b)` SI 跨文件规则
-独立盲检子代理对每条陈述直接给出**正向小写三态裁决**：
-- **`confirmed`**：原文/SI/静态锚证据确凿，疑点属实 → **保留进入审稿报告**。
-- **`refuted`**：原文/SI/静态锚证据推翻该疑点 → **从报告剔除**（主会话内部留痕备查）。
-- **`uncertain`**：现有材料无法独立证实或证伪 → **不作为硬批评下结论**，改写为"稿内证据不足/需作者澄清"或交用户人肉裁决。
+### 3. 六类疑点逐字核查准则与 `uncertain` 归位策略
+独立盲检子代理对每条陈述直接给出严格小写三态裁决：
+- **`confirmed`**：原文、补充材料或允许静态锚证据确凿，疑点属实，归入 `disposition.report_eligible_ids` 并保留进入核心批评核对。
+- **`refuted`**：原文、补充材料或允许静态锚证据推翻该疑点，归入 `disposition.excluded_ids` 并从报告剔除。
+- **`uncertain`**：现有材料无法独立证实或证伪，归入 `disposition.manual_review_required_ids`（策略固定为 `hold_for_manual_confirmation`）。**不得默认写入审稿报告**，须在核心批评人工核对关卡单独列出，仅经用户明确确认后才写入报告。即使经确认写入，也须标注稿内证据不足且需作者澄清，不得作为硬批评下结论。
 
-严禁使用大写变体（如 `CONFIRMED`）或旧反极性值（`pass`/`fail`/`na`），且 `evidence` 必填逐字原文或 SI 证据。各维度防假阳底线：
-1. **交叉引用（`xref`）**：区分"定义处（图注/表注/独占小节标题行）"与"引用句自身"；连定义处都找不到才判 `confirmed`，找到定义处判 `refuted`。语义错位仅在明确主题无关时判 `confirmed`。
-2. **数值一致性（`numeric`）**：必须先独立回源确认两处属**同一指标、同一测量对象、同一分组、同一时间点、同一单位**（含样本量 `n`）；同一测量且零容差不等判 `confirmed`，不同组/时间点/实验或换算后相等判 `refuted`。
-3. **方法学交代完整性（`methods`）与修正后的 `(2b)` SI 跨文件核验规则（`si`）**：
-   - **(1)** 须确认结果/讨论确属本研究实际完成的工作（非引用他人研究、非未来工作/计划实验）。
+严禁使用大写变体或旧反极性值（`pass`、`fail`、`na`）。每条裁决的 `evidence` 必须可回溯到当前类别允许的源语料。否定性结论（如 `xref` 未见定义处或 `methods` 未交代）必须先逐字摘录原稿中发起引用或报告结果的完整原句，再说明全文或方法学未见对应定义或交代。六类防误判底线如下：
+1. **交叉引用（`xref`）**：执行防同源漏抽隔离，**严禁仅凭 `outline.json` 判定目标不存在**，必须直接检索原稿全文排查脚本漏抽。区分定义处（图注、表注或独占小节标题行）与引用句自身，仅连定义处都找不到才判 `confirmed`，找到定义处判 `refuted`。`semantic_mismatch` 仅当正文具体断言与目标主题明确无关时判 `confirmed`，笼统指向或合理概括判 `refuted`。
+2. **数值一致性（`numeric`）**：必须先独立回源确认两处属同一指标、同一测量对象、同一分组、同一时间点、同一单位（跨单位先换算）。确为同一测量且存在**零容差**差异（含末位舍入差异如 `58%` 与 `58.3%`）判 `confirmed`，不同分组、时间点、亚组或换算后相等判 `refuted`。
+3. **方法学交代完整性（`methods`）与修正后的 `(2b)` 跨文件核验规则（`si`）**：
+   - **(1)** 确认结果或讨论确属本研究实际开展的实验，排除引言或讨论中**引用他人**研究提及的方法，以及讨论或局限中计划开展的未来工作。
    - **(2a)** 检查方法学章节是否完全未出现该方法小节或描述句。
-   - **(2b) 修正后的 SI 跨文件核验规则**：
-     - **当用户提供了 SI 文件（存在 `$WORKROOT/supplementary_index.json`）时**：必须同步核对 `supplementary_index.json` 与 SI 原文。若主文宣称"详见补充方法/Supplementary Methods"但 `si_methods_missing == true`，或主文引用某 `Figure S*`/`Table S*` 但该项位于 `missing_in_si` 中，**必须判 `confirmed`（漏写/虚引属实），严禁仅凭主文出现"见补充材料"字样就无条件剔除（判 `refuted`）**；仅当 SI 中确实存在对应方法小节或图表定义时才判 `refuted`。
-     - **仅当用户未提供 SI 文件时**：主文明确指向补充材料处不得臆断缺失，判 `refuted`（或 `uncertain` 标待核实）并在报告局限性明确说明"未提供 SI，未作跨文件核验"。
-   - **(2c)** 若方法学章节带文献引用交代该方法（如"按文献[12]操作"），视为已交代判 `refuted`。
-4. **术语异名混用（`term`）**：仅"同一精确实体且超出合规交替"判 `confirmed`；缩写↔全称、中英对照、HGNC `gene↔protein` 约定（`TP53`/`p53`）、普通同义词及不同分子一律判 `refuted`。
+   - **(2b) 修正后的补充材料跨文件核验规则**：提供补充材料时必须核对 `supplementary_index.json` 与补充材料原文。若 `si_methods_missing == true` 或主文引用项位于 `missing_in_si`，必须判 `confirmed`，严禁仅凭主文出现见补充材料字样就判 `refuted`。仅当补充材料确有对应方法小节或图表定义时才判 `refuted`。未提供补充材料时不得臆断缺失，按从宽口径并在局限性声明。
+   - **(2c)** 若方法学章节通过引用文献描述该方法，视为已交代并判 `refuted`。
+4. **术语异名混用（`term`）**：仅同一精确实体且超出合规交替范围时判 `confirmed`。缩写与全称交替、中英对照、**HGNC** `gene`/`protein` 命名约定（如 `TP53` 与 `p53`）、**普通同义词**（如肿瘤与癌）及语义不同实体（如 `p53` 与 `p63`、`CD4` 与 `CD8`）一律判 `refuted`。
+5. **科学事实硬错（`science`）**：聚焦公认定律、公式、单位与剂量等客观硬错，表述不精确或学术争议不判硬错。
 
-### 4. 校验落盘与退出码语义（`verify`）
+### 4. 校验落盘、类别隔离原文回查与退出码语义（`verify`）
 
 ```bash
 python "$SKILL_DIR/scripts/fact_verify.py" verify \
@@ -89,29 +89,49 @@ python "$SKILL_DIR/scripts/fact_verify.py" verify \
   --out "$WORKROOT/fact_verify_report.json"
 ```
 
-- **exit 0**：全部条目恰好裁决一次、verdict 严格属于 `{"confirmed", "refuted", "uncertain"}`、证据均非空（无论 `confirmed`/`refuted`/`uncertain` 分布如何，结构合规即恒返回 exit 0）。
-- **exit 1（`FACT_VERIFY_FAILED`）**：存在漏裁、重复 id、多余 id、非对象条目、非法 verdict 或空证据；报告仍写出 `--out` 供排障，须修复或重跑子代理，禁止放行未核验条目。
-- **exit 2**：清单或返回文件缺失、JSON 损坏或结构非法。
-- **降级**：派不出独立子代理时，按盲评降级告警交用户人肉核对，并在报告注明"未经独立事实核查"。
+- **前置校验与指纹绑定**：`verify` 按序校验 `--claims`、返回 JSON 数组、`.fact_verify_meta.json` 及全部绑定源材料 SHA-256。旧工作目录缺元数据或文件自 `pack` 后被修改时返回退出码 2，标准输出为空，标准错误给出可照做的 `fact_verify.py pack` 恢复命令。
+- **类别隔离原文证据回查**：支持 `.md`、`.markdown`、`.txt`、`.docx`（正文与表格段内 `<w:t>` 无缝拼接）及白名单静态锚正文叶节点（排除路径与键名，`xref` 额外排除 `outline.json`）。双轨核验引号片段与达标权重滑窗，伪造证据、纯否定无原稿摘录或短标签记为 `unverified_evidence`。
+- **退出码语义**：退出码 0 表示结构与证据回查全通过，报告含 `disposition` 字段；退出码 1（`FACT_VERIFY_FAILED`）表示存在结构或证据违规，修改后复查上限 1 次，仍未通过须停下向用户说明失败项并等待指令；退出码 2 表示输入、元数据或环境异常且不写出报告。
+- **降级**：派不出独立子代理时，按盲评降级告警交用户人工核对，并在报告注明未经独立事实核查。
 
 ---
 
-## 三、Stage 5：产前三大脚本门禁（交付前必跑）
+## 三、Stage 5：产前三大脚本门禁与交付封口规程
 
-生成最终 HTML 报告后、DoD 盲检前，依次执行三条 `$SKILL_DIR/scripts/` 脚本：
+生成审稿报告时须先写入独立草稿路径（如 `$WORKROOT/.report_draft.html`），不得直接写入正式交付路径 `$WORKROOT/report_YYYYMMDD_[关键词].html`。
+
+### 1. 产前三大脚本门禁（针对草稿 HTML 依次执行）
 
 ```bash
-python "$SKILL_DIR/scripts/validate_report_html.py" <报告HTML路径>
-python "$SKILL_DIR/scripts/scan_report_humanize.py" <报告HTML路径>
-python "$SKILL_DIR/scripts/proofread_report.py" <报告HTML路径>
+python "$SKILL_DIR/scripts/validate_report_html.py" "$WORKROOT/.report_draft.html"
+python "$SKILL_DIR/scripts/scan_report_humanize.py" "$WORKROOT/.report_draft.html"
+python "$SKILL_DIR/scripts/proofread_report.py" "$WORKROOT/.report_draft.html"
 ```
 
-### 硬门禁规则（前两条任一非 0 即返工）
-1. **`validate_report_html.py`**：校验 21 个 `{{...}}` 占位符零残留；`#decisionVerdict` 与 `#finalRecommendationText` 完全一致且严格属于 `{拒稿, 大修, 小修, 接收}`；`VERDICT_CLASS` 与结论一一对应。
-2. **`scan_report_humanize.py`**：硬阻断（exit 1、`HUMANIZE_FAILED`）四类违规——套话主干（BANNED 模板句/套话/修辞）+ **去 AI 必禁三项（装饰破折号 `—`/`——`、scare quotes、解释性冒号）**。
-   - **HTML 结构引号豁免**：标签/属性/内联样式/代码中的结构性双引号（`id="sec-1"`、`class="panel"`）是代码语法、非 scare quotes，严禁删除或改为中文弯引号。
-   - 中文超 50 字长句与连续等长句为软提示（WARNING），不阻断退出码，酌情修润。
-3. **脚本异常与失败处置**：校验未通过时，**不得静默改完直接交付**，须向用户说明失败项与位置；若脚本缺失或环境报错，必须在报告头部注明`[自动校验不可用，已人工核查占位符、VERDICT 一致性与去 AI 三禁]`并逐项人工核对。
+1. **`validate_report_html.py`**（硬门禁）：校验 21 个 `{{...}}` 占位符零残留，`#decisionVerdict` 与 `#finalRecommendationText` 一致且属于四档枚举，`VERDICT_CLASS` 一一对应。
+2. **`scan_report_humanize.py`**（硬门禁）：阻断套话主干与去 AI 三禁（装饰破折号、半角双引号与中文弯引号强调、解释性冒号），仅放行紧邻原文回引前缀与并列回引链，HTML 标签属性结构双引号豁免且不得改写。中文单句超 50 字与节奏为软提示。
+3. **`proofread_report.py`**（软门禁，对应 DoD `B10`）：对可见正文做拼写、中英标点混用与上下标裸写体检，恒退出码 0。
+4. **校验失败停等用户指令**：前两条硬门禁任一未通过时，**不得静默修改后直接交付**，必须停下向用户说明具体失败项与位置，等待用户指令后再修并复跑。若脚本缺失或环境报错，须在报告头部注明自动校验不可用并逐项人工确认。
 
-### 软门禁（第三条不阻断）
-- **`proofread_report.py`**（对应 DoD `B10`）：对报告可见正文做拼写、中英标点混用与上下标裸写体检，恒 exit 0，供人工酌情修润。
+### 2. 交付封口脚本规程（`scripts/finalize_report.py`）
+
+草稿通过产前检查后，必须使用独立交付封口脚本完成 DoD 打包、盲检与正式落盘，严禁跳过封口直接交付草稿：
+
+```bash
+# 第一步：清理旧返回，绑定草稿与清单指纹，输出 report-dod 盲检任务包
+python "$SKILL_DIR/scripts/finalize_report.py" pack-dod \
+  --draft "$WORKROOT/.report_draft.html" \
+  --manuscript <原稿路径> \
+  --workdir "$WORKROOT" \
+  [--supplementary <SI路径>] \
+  [--literature-index "$WORKROOT/data/literature_index.json"]
+
+# 第二步：派独立盲检子代理写出 $WORKROOT/.review_return_report-dod.json
+# 第三步：复核草稿指纹、返回绑定与全部三道硬门禁，全通过后二进制原子写出正式 HTML
+python "$SKILL_DIR/scripts/finalize_report.py" deliver \
+  --draft "$WORKROOT/.report_draft.html" \
+  --output "$WORKROOT/report_YYYYMMDD_[关键词].html" \
+  --workdir "$WORKROOT"
+```
+
+- `deliver` 退出码 0（`DELIVERY_OK`）才产出与草稿逐字节一致的正式报告 HTML。退出码 1（`DELIVERY_BLOCKED`）表示草稿被篡改或任一硬门禁业务失败，零落盘且不改动已有旧正式文件，修改草稿后最多复查 1 次，仍未通过停下交用户裁决。退出码 2 表示路径冲突、缺 `.report_dod_meta.json`、返回偏离绑定路径或早于 `pack-dod` 或门禁异常，标准输出为空，按标准错误中的 `finalize_report.py pack-dod` 恢复命令重跑。

@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## [2.32.0] - 2026-12-07
+
+外部重构复查缺陷修复轮：
+- `scripts/fact_verify.py`：`pack` 按实际出现类别内联 6 类逐字核查判据，为 `xref` 写入防同源漏抽隔离约束，执行前清理旧 `.fact_verify_return.json` 并原子写出 `.fact_verify_meta.json` 绑定全部输入指纹。`verify` 按序校验清单、返回数组与元数据，新增按类别隔离的双轨原文证据回查（支持 `.md`、`.markdown`、`.txt`、跨 run `.docx` 段落与表格及白名单静态锚，`xref` 排除 `outline.json`），输出 `disposition` 字段将 `uncertain` 归入 `manual_review_required_ids`（策略固定为 `hold_for_manual_confirmation`）。
+- `scripts/humanizer_zh.py`：使用纯 ASCII 码点常量修复同名配对引号正则，同时拦截半角双引号与中文弯引号包裹的 2 至 8 字中文短语。取消整行 `证据锚点` 与整句关键词宽豁免，收紧为四类紧邻回引前缀及并列回引链，保持与共享词表 `ai_cliche_terms.py` 的绑定和顺序不变。
+- `scripts/si_index.py`：将双类同时零识别交人工条件收紧为单类零识别判定。主文引用补充图而补充材料识别出 0 张附图，或主文引用补充表而补充材料识别出 0 张附表，均返回退出码 2、清空标准输出并清除旧索引。同时改为显式 `encoding="utf-8"` 读取并手动剥离 BOM。
+- `scripts/env_preflight.py`：在 `main()` 最前面增加 `-h` 与 `--help` 纯文本帮助分支并返回退出码 0，零写盘且不调用钩子安装器。
+- 新增 `scripts/finalize_report.py`：提供 `pack-dod` 与 `deliver` 子命令，分离草稿与正式交付路径，实现跨平台同路径硬拦截、返回路径与 `pack_finished_at_ns` 时间戳绑定、草稿 SHA-256 指纹核验，依次复核三道硬门禁后以二进制原子写出正式报告，零改动共享 `delegate_review.py`。
+- 评审流程、文档与模板：评审团扩充为 4 人并发盲评并独立拆出 R4 魔鬼代言人，去除全流程 5 次子代理硬顶并写入复查上限 1 次规则，恢复 6 组被删核查细则。`assets/report_template.html` 新增 `.reviewer-r4` 样式与 4 人评审团文案，`references/dod_checklist.json` 同步更新 `B1`、`B4` 与 `B8`。
+
 ## [2.31.0] - 2026-12-02
 
 table-si-fix，补充材料索引脚本 `scripts/si_index.py` 修复会生成错误缺失结论的缺陷：
