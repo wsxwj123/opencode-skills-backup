@@ -493,3 +493,10 @@
 - 机制:探针的定位是"让用户贴一段输出就能定位根因",而失败原文在 spawn 抛错对象和 stderr 里,不在 stdout 里——只读 stdout 的探针天然取不到它。
 - 事故:zotero-claudian R9–R11 审查(2026-09-11,建议-1):`/diag` 的 `cli:` 行失败时只输出 `(error: 无法执行)`,而 `runProbe`(`src/modules/sections.ts:414-438`)把 spawn 异常的 `String(err)` 只写进 `Zotero.debug`、stderr 直接读掉丢弃(`:452-453`)——正是 G-13 那族故障最需要的一手信息被丢在报告之外。
 - 真机:把可执行路径指向一个不存在/不可执行的路径跑一次诊断,报告里应能看到上游原文而不是"无法执行"(否则就是命中)。
+
+### G-16 [Win] Python 直接引用只在 Unix 上存在的 os 接口(`os.O_NOFOLLOW`、`os.fchmod` 等),没有平台门或 getattr 回落
+- 排查:全仓 `.py` 里对 `os.O_NOFOLLOW`、`os.O_NONBLOCK`、`os.O_CLOEXEC`、`os.O_DIRECTORY`、`os.fchmod`、`os.fchown`、`os.getuid`/`os.geteuid`/`os.getgid`、`os.killpg`、`os.setsid`、`os.getpgid` 的直接属性访问,以及 `import fcntl`/`pwd`/`grp`/`termios`;逐处看在 win32 会不会走到(所在函数是否被 Windows 上也会用的入口调用),有没有 `getattr(os, "名", 默认)`、`hasattr` 判断或 `os.name == "nt"` 分支。`scripts/scan.mjs` 的 EXT 不含 `.py`,这一条要手工 grep。
+- 判据:Windows 可达的路径上直接写 `os.<Unix 专有名>`(不是 `getattr(os, "名", 默认)` 形态,前面也没有 `hasattr`)→ 命中。只在 POSIX 分支里用、或入口处已有平台门并在用户可见处告知的不算。
+- 机制:Windows 版 CPython 的 os 模块不导出这些名字,访问即 `AttributeError`(`os.fchmod` 自 3.13 起 Windows 才有,3.10–3.12 都没有);写成 `os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW` 时异常发生在 `os.open` 之前,与参数无关,只跑 macOS/Linux 的 CI 永远测不出来。
+- 事故:claude-tgbot public-v2 pub-rel-init 发版前跨平台审查(843b12a..194e5fb,2026-12-06,代码阅读发现,非该轮引入):`adapters/claude_create.py` 新建 bot 写 payload 的 `_write_new` 直接用 `os.O_NOFOLLOW` 并直接调 `os.fchmod`,`adapters/claude_files.py` 的 `_read_small` 等与 `life_presets.py` 的 `_read_bytes` 也直接用 `os.O_NOFOLLOW`(后者还有 `os.O_NONBLOCK`);同仓 `db.py`、`jiwen/tick.py` 用 `hasattr(os, "fchmod")` 回落、`bot_features.py` 用 `getattr(os, "O_NONBLOCK", 0)`,写法没有统一;CI 只跑 ubuntu。未真机复验,先按预警收。
+- 真机:Windows(Python 3.12 及以下)上①从管理台新建一只 claude 侧 bot,看任务是否失败、管理台日志里是否有 `module 'os' has no attribute 'O_NOFOLLOW'`;②打开「人设与生活」页,看生活设定预置清单是否为空、日志是否只记了 `AttributeError`(`life_presets.load` 用宽 except 兜住,只记类型,不会报 500)。能建成、清单正常即说明另有回落,撤掉对应的例子。
