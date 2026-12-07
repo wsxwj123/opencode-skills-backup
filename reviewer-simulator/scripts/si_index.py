@@ -26,11 +26,11 @@ CLI:
 
 退出码：
   0 = 正常完成
-  2 = 失败（fail-closed）：输入参数/文件缺失/不支持类型/解析错误；文本不是 UTF-8；
-      补充材料或主文没有任何文字内容；补充材料有内容但未识别出任何附图附表、
-      而主文引用了补充图表（题注写法脚本不认识，或补充材料里确实没有，需人工核对）。
-      脚本开始处理前先移除目录下已有的 supplementary_index.json，失败时 stderr 以“错误：”开头，
-      stdout 不输出成功 JSON，且不残留旧索引文件。
+  2 = 失败。包括输入参数错误、文件缺失或格式不支持、解析失败、文本非 UTF-8、
+      补充材料或主文无文字内容，以及单类零识别交人工核对。当主文引用补充图而补充材料识别出 0 张附图，
+      或主文引用补充表而补充材料识别出 0 张附表时，均返回 2。
+      脚本开始处理前会先移除目录已有 supplementary_index.json，失败时标准错误以错误开头，
+      标准输出为空，且不残留旧索引文件。
 """
 from __future__ import annotations
 
@@ -602,15 +602,25 @@ def build_si_index(
         cited_figs = set(ms_scan["cited_figures"])
         cited_tabs = set(ms_scan["cited_tables"])
 
-        # 补充材料有内容却一个附图附表都没认出，而主文引用了补充图表：
-        # 脚本分不清是题注写法不认识还是确实没有，不做差集、不下缺失结论，交人工核对。
-        if not si_fig_ids and not si_tab_ids and (cited_figs or cited_tabs):
-            cited_list = "、".join(sorted(cited_figs | cited_tabs, key=_si_sort_key))
+        # 单类零识别交人工核对：主文引用补充图但识别出 0 张附图，或主文引用补充表但识别出 0 张附表，
+        # 均不做差集与缺失结论，返回退出码 2。
+        fig_zero_mismatch = bool(cited_figs and not si_fig_ids)
+        tab_zero_mismatch = bool(cited_tabs and not si_tab_ids)
+        if fig_zero_mismatch or tab_zero_mismatch:
+            if fig_zero_mismatch and tab_zero_mismatch:
+                unrecognized_desc = "附图与附表两类均未识别"
+                cited_list = "、".join(sorted(cited_figs | cited_tabs, key=_si_sort_key))
+            elif fig_zero_mismatch:
+                unrecognized_desc = "未识别出任何附图（0 张附图）"
+                cited_list = "、".join(sorted(cited_figs, key=_si_sort_key))
+            else:
+                unrecognized_desc = "未识别出任何附表（0 张附表）"
+                cited_list = "、".join(sorted(cited_tabs, key=_si_sort_key))
             print(
-                f"错误：补充材料 {supplementary_path} 有内容，但脚本没有识别出任何附图或附表题注，"
-                f"而主文引用了补充图表（{cited_list}）。有两种可能：① 题注写法脚本不认识"
-                "（脚本只认行首的 Figure S1、Table S1、Supplementary Figure 1、附图 1、补充表 1、图 S1 这类写法）；"
-                "② 补充材料里确实没有这些图表。脚本无法区分这两种情况，请人工核对补充材料的题注；"
+                f"错误：补充材料 {supplementary_path} 存在内容但{unrecognized_desc}，"
+                f"而主文引用了对应补充图表（{cited_list}）。"
+                "可能原因包括题注格式不在自动识别范围内，或补充材料确无对应图表。"
+                "请询问用户题注格式或进行人工核对。"
                 "本次不生成 supplementary_index.json，也不给出缺失结论。",
                 file=sys.stderr,
             )

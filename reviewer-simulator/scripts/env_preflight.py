@@ -52,6 +52,9 @@ def parse_list(flag: str, argv) -> list:
 
 def main():
     argv = sys.argv[1:]
+    if "-h" in argv or "--help" in argv:
+        print((__doc__ or "").strip())
+        return 0
     root = Path(argv[0]).expanduser() if argv and not argv[0].startswith("--") else Path.cwd()
     cli_tools = parse_list("--cli", argv)
     py_mods = parse_list("--py", argv)
