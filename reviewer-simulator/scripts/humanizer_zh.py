@@ -3,6 +3,14 @@
 
 from __future__ import annotations
 
+import sys as _sys
+
+try:
+    _sys.stdout.reconfigure(encoding="utf-8")
+    _sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 import argparse
 import json
 import re
@@ -59,14 +67,14 @@ DASH_PATTERN = (
     "删除——，改写为完整句子或分号连接",
 )
 
-# B2：scare quotes（引号包裹非术语短语暗示新概念/反讽）
-# 策略：检测"X"或'X'中X为2-8个字、全为中文（非英文字母缩写/固化术语的典型长度），
-# 且引号前无"即"/"称为"/"叫做"（术语首次定义标记），排除数字/年份。
-# 注意：启发式，存在误报可能，仅检测最明显的情形。
+# B2：scare quotes（引号包裹非术语短语暗示新概念或反讽）
+# 使用纯 ASCII 码点转义常量定义中文弯引号，防止编辑期被意外替换为半角引号。
+_CN_LQUOTE = "\u201c"
+_CN_RQUOTE = "\u201d"
 SCARE_QUOTE_PATTERN = (
-    r'(?<!即)(?<!称为)(?<!叫做)["""][一-鿿]{2,8}["""]',
+    rf'(?<!即)(?<!称为)(?<!叫做)(?:"[\u4e00-\u9fff]{{2,8}}"|{_CN_LQUOTE}[\u4e00-\u9fff]{{2,8}}{_CN_RQUOTE})',
     "scare_quotes",
-    "直接使用术语，或用'X（英文Y）'格式首次定义；引号暗示反讽时改用直陈句",
+    "直接使用术语，或用 X（英文 Y）格式首次定义。反讽表达请改用直陈句。若属引用原文，请将引号紧接在原文写道、作者称、图1标注为等回引词之后",
 )
 
 # B3：解释性冒号（"概念：解释"装饰句式）
@@ -78,6 +86,99 @@ EXPLANATORY_COLON_PATTERN = (
     "explanatory_colon",
     "将'概念：解释'改为'概念是指X'或融入句子，冒号仅用于列表引导/标题/比例",
 )
+
+# 审稿报告明确规定的结构化标签前缀（命中这些标签前缀的冒号豁免 explanatory_colon）
+REVIEW_LABEL_PREFIXES = frozenset(
+    {
+        "位置",
+        "问题描述",
+        "证据锚点",
+        "根源质询",
+        "作者应对方案",
+        "修改建议",
+        "致命问题",
+        "核心问题",
+        "次要建议",
+        "综合建议",
+        "审稿结论",
+    }
+)
+
+_SENTENCE_BREAK_RE = re.compile(r"[。！？!?]")
+_TRAILING_CN_RE = re.compile(r"([\u4e00-\u9fff]+)$")
+
+# 紧邻左引号前允许的间隔字符（可选单个冒号加零至多个水平空白）
+_QUOTE_GAP = r"(?:[：:])?[ \t]*"
+
+# 四类精确紧邻回引前缀
+_SUBJECT_DIRECT_QUOTE_RE = re.compile(
+    r"(?:原文|稿件|正文|文中|作者|摘要|引言|方法|结果|讨论|图注|表注|脚注|标题|结论)"
+    r"(?:中|里|处|仅|明确|直接)?"
+    r"(?:写到|写道|写为|写作|写着|写明|称|标注为|标示为|表述为|定义为|标为|标注|标示|记为|记作|列为)"
+    + _QUOTE_GAP
+    + r"$"
+)
+_BARE_DIRECT_QUOTE_RE = re.compile(
+    r"(?:引自|摘自|原话为|原文为|原句为|原词为|字样为|写作|写为|写到|写道|记为|标注为|表述为|定义为|标为)"
+    + _QUOTE_GAP
+    + r"$"
+)
+_FIG_TABLE_DIRECT_QUOTE_RE = re.compile(
+    r"(?:[主附]?[图表]\s*(?:[SＳ]?\d+|[一二三四五六七八九十]+)|图注|表注|图例|表头)"
+    r"(?:中|里|内|标题|注)?"
+    r"(?:标注为|标示为|显示为|标为|标注|标示|写为|写到|写道|称|记为|列为)"
+    + _QUOTE_GAP
+    + r"$"
+)
+_EVIDENCE_HEAD_DIRECT_QUOTE_RE = re.compile(
+    r"^\s*(?:[\-\*•\d\.、（）\(\)【】\[\]]+\s*)*证据锚点" + _QUOTE_GAP + r"$"
+)
+_COORDINATED_PREV_QUOTE_RE = re.compile(
+    rf'(?:"[^"\n]+"|{_CN_LQUOTE}[^{_CN_RQUOTE}\n]+{_CN_RQUOTE})'
+    r"[ \t]*(?:与|和|及|或|、|改为|混用为|替换为)[ \t]*$"
+)
+
+
+def _is_review_label_colon(before_colon: str) -> bool:
+    """判断冒号前紧邻的完整中文词段是否属于审稿报告规定的结构化标签前缀。"""
+    m = _TRAILING_CN_RE.search(before_colon)
+    return bool(m and m.group(1) in REVIEW_LABEL_PREFIXES)
+
+
+def _is_direct_citation_prefix(line: str, sent_start: int, rel_start: int) -> bool:
+    """递归判断单句内紧邻左引号之前是否命中四类精确回引前缀或并列回引链。"""
+    if rel_start <= 0:
+        return False
+    if sent_start == 0 and _EVIDENCE_HEAD_DIRECT_QUOTE_RE.match(line[:rel_start]):
+        return True
+    before_in_sent = line[sent_start:rel_start]
+    if (
+        _SUBJECT_DIRECT_QUOTE_RE.search(before_in_sent)
+        or _BARE_DIRECT_QUOTE_RE.search(before_in_sent)
+        or _FIG_TABLE_DIRECT_QUOTE_RE.search(before_in_sent)
+    ):
+        return True
+    m_prev = _COORDINATED_PREV_QUOTE_RE.search(before_in_sent)
+    if m_prev:
+        prev_rel_start = sent_start + m_prev.start()
+        if prev_rel_start < rel_start:
+            return _is_direct_citation_prefix(line, sent_start, prev_rel_start)
+    return False
+
+
+def _is_quote_citation_context(text: str, start: int, end: int) -> bool:
+    """判断引号命中是否处于同一单句内的紧邻原文回引语境。"""
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end == -1:
+        line_end = len(text)
+    line = text[line_start:line_end]
+    rel_start = start - line_start
+
+    sent_start = 0
+    for sep in _SENTENCE_BREAK_RE.finditer(line, 0, rel_start):
+        sent_start = sep.end()
+    return _is_direct_citation_prefix(line, sent_start, rel_start)
 
 
 def scan_text(text: str, allow_lists: bool = False) -> dict:
@@ -133,8 +234,10 @@ def scan_text(text: str, allow_lists: bool = False) -> dict:
             }
         )
 
-    # B2：scare quotes（硬门禁，禁止使用：severity=ERROR，命中即阻断；启发式，可能有少量误报）
+    # B2：scare quotes（硬门禁，禁止使用：severity=ERROR，命中即阻断；豁免明确原文回引语境短引）
     for m in re.finditer(SCARE_QUOTE_PATTERN[0], text):
+        if _is_quote_citation_context(text, m.start(), m.end()):
+            continue
         issues.append(
             {
                 "severity": "ERROR",
@@ -145,16 +248,23 @@ def scan_text(text: str, allow_lists: bool = False) -> dict:
             }
         )
 
-    # B3：解释性冒号（跳过行首，避免误杀标题）
+    # B3：解释性冒号（跳过行首标题、数字比例与审稿报告结构化标签前缀）
+    colon_rx = re.compile(EXPLANATORY_COLON_PATTERN[0])
     for i, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
         # 排除：标题行（以#开头）、纯列表/表格行、行尾冒号（列表引导）
         if stripped.startswith("#") or stripped.endswith("：") or stripped.endswith(":"):
             continue
-        for m in re.finditer(EXPLANATORY_COLON_PATTERN[0], stripped):
-            # 排除数字比例（如 3：1）和时间格式
-            before_colon = stripped[: m.start() + m.group(0).index("：")]
-            if re.search(r"\d$", before_colon):
+        pos = 0
+        while pos < len(stripped):
+            m = colon_rx.search(stripped, pos)
+            if not m:
+                break
+            colon_idx = m.start() + m.group(0).index("：")
+            before_colon = stripped[:colon_idx]
+            # 排除数字比例（如 3：1）、时间格式及审稿报告结构化标签前缀
+            if re.search(r"\d$", before_colon) or _is_review_label_colon(before_colon):
+                pos = colon_idx + 1
                 continue
             issues.append(
                 {
@@ -166,6 +276,7 @@ def scan_text(text: str, allow_lists: bool = False) -> dict:
                     "suggestion": EXPLANATORY_COLON_PATTERN[2],
                 }
             )
+            pos = m.end()
 
     return {"count": len(issues), "issues": issues}
 

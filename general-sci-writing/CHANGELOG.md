@@ -1,5 +1,45 @@
 # Changelog - General SCI Writing Skill
 
+## [2.41.1] - 2026-12-06
+
+第三十二轮（gsw-repair-merge-gate，合并终稿前逐节核对通过标记）。
+
+1. `scripts/merge_manuscript.py` 新增终稿逐节核对。强制 `--manuscript-dir` 绑定 `<project_root>/manuscripts`，校验 `storyline.json` 与每节 `.review_pass/` 指纹。任一未通过返回退出码 2 且不写盘，既有参数不可绕过。非终稿模式不阻断，写出后在 stderr 输出 `SECTION_GATE_WARN`。
+2. 同步 `references/workflow-writing.md` 与 `references/commands.md` 说明。
+
+## [2.41.0] - 2026-12-06
+
+第三十一轮（gsw-repair，全流程门禁与导表脚本修复，版本 2.41.0）：
+1. **节门禁两阶段三态**：`scripts/section_gate.py` 校验 `manuscripts/` 位置、非派生稿与 `storyline.json` 主干归属；空文件短路跳过文风检查，非空阻断三禁标点、AI 禁词与非 Methods 列点（Methods 列表豁免加回 15 分）；检查通过写 `gate_passed` 并清旧返回，盲检后 `--finalize` 签发 `reviewed` 并写审计日志（失败回滚标记）；提供指纹绑定的 `--manual-release` 出口。
+2. **写前闸门与承重核证**：`scripts/prewrite_gate.py` 按六步核验上一节指纹与阶段，旧标记判 `legacy_marker`，`--allow-manual-review` 仅限 `review_pending`；`scripts/state_manager.py` 排除 `load_bearing_claims` 保留键，并在 `write-cycle --finalize` 与 `section_gate.py`、`prewrite_gate.py` 共享承重引文核证硬拦截。
+3. **盲检与反向验证恢复**：`references/dod_checklist.json` 将 `section-dod` 精简为 10 条纯内容项并新增 8 条 `manuscript-dod`；取消 6 次子代理硬顶，恢复每节 1 次盲检、全稿 1 次跨节盲检、Stage 6 第 2 层独立检测与三份逐字极性模板；`scripts/refute_verifier.py` 收紧 `--gate` 校验并在 `pack` 前清理旧返回文件。
+4. **防编造与帮助分支**：补回检索工具不可用明告与禁编文献或 DOI 规则、严禁伪造审稿人邮箱及 `Email to be supplied by corresponding author` 占位规则；`scripts/env_preflight.py` 顶部补 `-h`/`--help` 纯文本早返回分支。
+5. **导表脚本修复**：`scripts/data_table_importer.py` 标题改冒号并去捏造结论句；落地疑似统计列拦截与 `ignored_columns`（G1-A）、同面板指标冲突拦截与 `n_by_group` 四态渲染（G2-A），以及先写输出再对四个状态文件快照登记并失败全回滚（G3-A）。
+
+## [2.40.0] - 2026-12-02
+
+第三十轮（table-si-fix，导表脚本 `scripts/data_table_importer.py` 修复会生成错误内容的缺陷，版本 2.40.0）：
+1. **组间比较只来自表**：某组所在行有 p 值或显著性标记才生成比较条目，都没有时草稿写"表中未提供组间比较"。此前对每个非对照组都生成一条比较，没有统计结果时写成 `ns`。脚本不再根据 p 值推算星号，表里没有显著性列时 `sig` 为 `null`。
+2. **数值单元格严格解析**：均值、SD、SEM 只认纯数字（可带正负号、小数点、科学计数法、末尾百分号），样本量只认非负整数，p 值另认不等式；空、`NA`、`N/A`、`-` 视为缺失；其余写法报错并指出行、列、原值，退出码 1。此前 `45 (3)` 被读成 453，`12.5 ± 1.2` 被静默丢弃。一行的单元格比表头多时同样报错。
+3. **p 值不等式原样保留**：`<0.001` 记为 `p: null` 加 `p_text: "<0.001"`，草稿写 `p<0.001`。此前被记成 `p=0.001`。
+4. **草稿数值按表中原文显示**：不再统一格式化为两位小数（此前 0.0012 显示为 0.00）。
+5. **面板**：面板名去掉开头的 `Panel` 后转大写并保留全名（此前只取第一个英文字母，`Panel A` 与 `Panel B` 都变成 `P`）。同一面板里同一分组出现多行时报错并提示增加 panel 列，此前后一行覆盖前一行。
+6. **列名识别**：规范化后与别名整名相等才识别，取消按"包含"匹配（此前 `p_value` 被当成均值列，`std_err` 被当成 SD）。列顺序按表头出现顺序。找不到分组列时报错，此前取一个不确定的列。只有列存在但没有任何数值时，`error_bar` 不再记为 SD 或 SEM。
+7. **登记失败即失败**：要求登记而 `state_manager.py add-figure` 失败时退出码 1，不输出 `"ok": true`，不留本次草稿（先登记，成功后才写草稿）。
+8. **输出路径限制在项目目录内**：`--output-md`、`--output-json` 解析后不在 `--root` 之内时退出码 2，不写任何文件。
+9. **文档**：`references/data-figure-config.md` 第 1 节同步上述规则，并写明脚本失败时把 stderr 原文转告用户，不得自行修改用户的表后重跑，不得改为手工编写数据条目或草稿；补全全部列名别名（含误差类型与检验方法）与下述四类失败情形。
+10. **同角色多列拒绝**：同一角色命中不止一列（含重复表头与 JSON 同对象重复键）时整次失败并指出冲突列名，退出码 1，不再静默取列。
+11. **对照组统计列校验**：对照组（表中第一个组）所在行带 p 值或显著性标记时整次失败，退出码 1，不再静默丢弃。
+12. **写盘失败保护已有文件**：写出草稿或产物 JSON 失败时，不删除也不改动本次运行前已存在的草稿与产物 JSON；登记步骤使用独立临时文件。
+13. **面板与空组名校验**：有面板列时每行面板名不得为空，且 `Panel` 仅在后面不是字母时才当前缀去掉（`Panels` 保留为 `PANELS`）；组名为空而该行其他单元格有内容时整次失败，退出码 1。
+
+## [2.39.0] - 2026-11-30
+
+第二十九轮（option3-streamline，P0 止血修通 + P1 极致精简重构，版本 2.39.0）：
+1. **脚本加固**：`scripts/refute_verifier.py` 补齐 `pack` 任务包落盘 `.review_pack_<gate>.md`、输入文件存在性校验、UTF-8 subprocess 与 `--workdir` 统一契约，精确区分 exit 0/1/2；`scripts/data_table_importer.py` 补齐扩展名/目录校验（exit 2）、空表/纯表头/坏编码 fail-closed（exit 1）与 `--figure-id` 路径穿越清洗。
+2. **主线收敛与配额封顶**：20+ 阶段收敛为 7 阶段主线（`/preview` 降级为按需；移除废弃 Phase 8.6 与内部 Phase 13A/13B 实现，仅留外部专业技能路由表）；Stage 6 统一三静态锚为单次 `consistency-verify` 核查（显式 `--workdir .state/check`，取消冗余判异子代理）；固化全稿子代理配额账本 ≤6 次；取消回复末尾强制仪式块；显性接通 `/import-table`（`data_table_importer.py`）与 `/check`（`refute_verifier.py`）。
+3. **文档瘦身与单一真源**：根目录 7 份 `.md` 精简为 2 份（仅留 `SKILL.md` + `CHANGELOG.md`），`references/` 合并精简至 12 个文件（新增 `data-figure-config.md` 与 `submission-and-compliance.md`，保留 7 份脚本硬依赖与反 AI 锁文档原名原样），清除 `~/.claude/skills/` 运行期硬路径，更新 `test-prompts.json`。
+
 ## [2.38.0] - 2026-10-22
 
 第二十八轮（anti-ai-dedupe，去 AI 文档瘦身，版本 2.38.0）：`references/anti-ai-protocol.md` 删掉已由 `references/anti_ai_prose_rules.md` 接管的规则句。合并同段保持一致称谓与禁生僻词两节为术语统一与常用词一节，规则句换成指向真源第一节第 4 条、第 5 条与第四节第 3 条的指针，nanoparticles 链、平实词对照、apoptosis 例外三处举例保留。删 exosomes 互换例外、连续 3 句句长相近、同概念同义替换三条。传统刊段落与句法层两处语态说法与真源第二节第 3 条冲突，改为 Methods/Results 被动比例按目标刊、其余段落用主动语态。脚本不动。

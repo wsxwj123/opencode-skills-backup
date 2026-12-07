@@ -23,7 +23,9 @@ fail-safe 方向是收紧：文件缺失 / 结构对不上 / online_check 非 tr
 CLI:
   python3 scripts/check_online_verified.py --section 2.1
     [--report data/citation_guard_report.json] [--index data/literature_index.json]
-退出码：0 通过 / 1 未通过（含各种取不到证据的情形）/ 2 用法错。
+  python3 scripts/check_online_verified.py --all
+    [--report data/citation_guard_report.json] [--index data/literature_index.json]
+退出码：0 通过 / 1 未通过（含各种取不到证据的情形）/ 2 用法错（--section 与 --all 必选其一且互斥）。
 """
 from __future__ import annotations
 
@@ -64,9 +66,16 @@ def _report_body(raw):
     return None
 
 
+def _has_checked_at(entry: dict) -> bool:
+    vd = entry.get("verification_details")
+    return isinstance(vd, dict) and bool(vd.get("checked_at"))
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="R2b：本节引文是否真的过了联网核验")
-    ap.add_argument("--section", required=True, help="本节 section_id，如 2.1")
+    ap = argparse.ArgumentParser(description="R2b：引文是否真的过了联网核验（支持 --section 单节或 --all 全稿）")
+    scope = ap.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--section", help="本节 section_id，如 2.1")
+    scope.add_argument("--all", action="store_true", help="核验 literature_index.json 中全部已入库文献")
     ap.add_argument("--report", default="data/citation_guard_report.json")
     ap.add_argument("--index", default="data/literature_index.json")
     args = ap.parse_args()
@@ -90,6 +99,27 @@ def main() -> int:
         print(f"[R2b] FAIL 文献索引不存在/不是数组：{args.index}。{FAIL_HINT}")
         return 1
 
+    if args.all:
+        if not index:
+            print(f"[R2b] FAIL 全库 {args.index} 为空（0 条文献），无法证明全稿引文已经联网核验。{FAIL_HINT}")
+            return 1
+        non_dicts = [i for i, e in enumerate(index) if not isinstance(e, dict)]
+        if non_dicts:
+            print(f"[R2b] FAIL {args.index} 含非对象条目（索引位置 {non_dicts}），索引结构损坏。{FAIL_HINT}")
+            return 1
+        missing = [
+            e.get("global_id") for e in index
+            if not _has_checked_at(e) or e.get("verified") is False
+        ]
+        if missing:
+            print(f"[R2b] FAIL 全库 {len(index)} 条文献中 {len(missing)} 条未通过逐条联网核验"
+                  f"（verification_details.checked_at 缺失或 verified=false）：global_id={missing}。{FAIL_HINT}")
+            return 1
+        print(f"[R2b] PASS 全稿 {len(index)} 条已入库文献均有逐条联网核验时间戳"
+              f"（report.online_check=true）。注：本项只证明联网核验跑过且覆盖全库，"
+              f"不代表论点被这些文献支持。")
+        return 0
+
     section = args.section.strip()
     entries = [e for e in index
                if isinstance(e, dict) and section in (e.get("related_sections") or [])]
@@ -99,8 +129,7 @@ def main() -> int:
               f"要么是 related_sections 没填对——补好再核。")
         return 1
 
-    missing = [e.get("global_id") for e in entries
-               if not (e.get("verification_details") or {}).get("checked_at")]
+    missing = [e.get("global_id") for e in entries if not _has_checked_at(e)]
     if missing:
         print(f"[R2b] FAIL 本节 {len(entries)} 条文献中 {len(missing)} 条无逐条联网核验时间戳"
               f"（verification_details.checked_at 缺失）：global_id={missing}。{FAIL_HINT}")

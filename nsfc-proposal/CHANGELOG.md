@@ -1,5 +1,13 @@
 # Changelog - NSFC Proposal Skill
 
+## [2.45.0] - 2026-12-04
+
+第三十四轮（nsfc-revert，版本 2.45.0）。将 `nsfc-proposal/` 目录内容恢复至重构前提交 `1bd2d9ad`，保留现行版本历史并在顶部新增本节记录。回退原因在于 `2.44.0` 重构引入的确定性脚本 `p3_gate.py` 存在单节自签与范围偏弱缺陷，删减 15 份参考文档后造成死链、流程顺序冲突以及防编造文献与润色合并指引缺失。本次移除重构期新增的 4 个文件（`references/core-rules.md`、`references/scripts-reference.md`、`references/workflow-write.md`、`scripts/p3_gate.py`），恢复被删的 15 份参考文档、P3 至 P6 独立盲检机制以及 12 项 `p7-dod` 终审清单，还原相关脚本至 `1bd2d9ad` 基线。同时完整保留 `d111c892`（物理排版估算与常规技术自动豁免）与 `0f783520`（中心假说一对多拓扑校验与监工卡文案修复）两项既有功能改动。门禁七件、共享库以及其余七个技能均未改动。
+
+## [2.44.0] - 2026-11-30
+
+第三十三轮（option3-streamline，P0 规则对齐/参数护栏/P3 确定性防死锁 + P1 去双轨文档瘦身，版本 2.44.0）：① `consistency_mapper.py` 同步 `RULE_DOC["V-02"]`（1:N 拓扑覆盖）与 `RULE_DOC["V-12"]`（核心/高风险方法经 `is_key_risk=true` 强制、常规成熟技术经 `is_routine=true` 或内置关键词自动豁免），补齐坏 JSON exit 2 处理与 `mapped_from_m`/`supports_m` 及反向 `mapped_from_rc` 兼容，新增 UTF-8 stdio 保护；② `word_counter.py page-estimate` 补齐负数与除零参数护栏（exit 2），在 `dod_checklist.json` 的 `p7-dod` 新增独立项 `N69` 接入 `--detailed` 图文表参综合页数估算（保留 `N21/N27/N37/N38/N46` 逐字节不变），同步更新 `N10`/`N16`/`N25`/`N44`/`N50`；③ 新增确定性收口脚本 `scripts/p3_gate.py`（支持 `--scope P3_1|all` 双触发时序，4 项确定性硬检全通原子签发 `.review_pass/P3_1.json` 解除 F10 死锁，业务失败 exit 1 原子删脏标记，环境/参数错 exit 2 保标记），全稿独立盲检收敛为 3 次（P1/P2/P7）；④ 废除设计层/执行层双轨文档，`references/` 由 22 份合并至 10 份单一真源（新增 `core-rules.md`/`workflow-write.md`/`scripts-reference.md`，删除 15 份旧双轨文件），`SKILL.md` 瘦身至 18 KB 以内并清零 `mcp__paper-search-mcp__` 旧前缀。
+
 ## [2.43.0] - 2026-11-05
 
 第三十二轮（nsfc-colon-shapes，冒号放行加宽编号形状，并放行润色模式确认的 P3，版本 2.43.0）。改了什么。分项行冒号放行的行首编号从括号编号加宽到三种。括号编号照旧，新增圈数字 ① 到 ⑩，新增半角阿拉伯数字的两级或三级编号如 1.3、2.3.1，每段 1 到 2 位，编号后的空格可有可无。⑪ 起、四级编号、整数部分三位的编号与全角数字照报。主题词限 1 到 30 个字，其间不许有逗号、句号、分号、问号、叹号与任何冒号，只放行第一个冒号，这些约束沿用。`section_parts.py` 的放行小表加上 P3。`humanizer_zh.py` 的 scan-all 与 `diagnosis_engine.py` 的 diagnose-all、full-review、polish-review，对经用户确认归属为 P3 的小文件，与 P2 一样放行括号编号列表提示、节奏剔除和上面的冒号。已有的归属文件不用重新确认，其中归属为 P3 的行升级后自动生效。写作模式里文件名以 `P3` 开头的文件不变，`scan` 与 `diagnose-section` 仍不读归属文件，开关关闭时所有命令的输出与 2.42.0 逐字节相同。`06_Polish_Mode流程.md` 补两处说明，旧版 `.doc` 要先转 `.docx`，没有标题样式时 `split_audit.py` 的 `figure_parity` 提示可以忽略。放行范围的文档写法同步改成 P2 或 P3。为什么。上一轮真稿试用里，研究内容的圈数字分项行、多级编号小标题行，以及研究基础里的同类行和括号编号列表，被报成解释性冒号或列表提示，而这些是用户原稿的写法。限制。以两级小数开头的数量行，如数值加单位后接全角冒号的行，与两级编号形状相同，同样放行。加字符限制能挡住一部分，但会让以拉丁字母或数字开头的真小标题重新被误报，两边都有代价，这里选了漏报的一边。放行 P3 会连带放行括号编号列表提示与节奏剔除，三类放行共用一个开关，没有只放冒号的更小办法。`section_parts.py` 的 `show`、`table` 里的 `p2_files` 与 `confirm` 汇总仍只列 P2。无编号的填表字段行不放行。

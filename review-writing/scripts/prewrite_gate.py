@@ -11,8 +11,12 @@ CLI：python3 prewrite_gate.py --section <section_id> --root <project_root>
 2. 大纲就位：outline.md 存在且本 section 有对应标题条目
 3. 素材就位：synthesis_matrix.json（本 section 文献矩阵非空）
 4. 占位符清零：上一节 drafts 文件无 CITE_PENDING/DATA_PENDING/【待 残留
-5. 上一节盲检通过：<root>/.review_pass/<上一节>.json 存在且 passed:true
-   （由 delegate_review.py verify --section <上一节> 落盘）；缺失 → 硬拦
+5. 上一节盲检通过：<root>/.review_pass/<上一节>.json 为有效标记，且标记里的 file_sha256
+   等于上一节稿件当前的指纹。有效标记只有两种来源：section_gate.py --finalize 签发
+   （passed:true + stage:"reviewed" + review 对象），或本脚本的人工放行（manual:true）。
+   未通过时 checks 里 blind_review 项带 reason，按固定顺序取值：
+   gate_missing（没有标记）、draft_changed（稿件在通过后被改动）、
+   review_pending（只过了节门禁，盲检未完成）、legacy_marker（旧版流程留下的标记，不含指纹）
 6. 本节系统主检索做过（section_search_done）：Phase 2 的逐节主检索有没有跑过。
    只判「做没做」，**不判「够不够」**——数量归 check3 管，同一根轴不设第二个数字。
    两条证据取 OR：tmp/papers_<节号>.json（合法 JSON 数组且非空）或
@@ -26,8 +30,9 @@ CLI：python3 prewrite_gate.py --section <section_id> --root <project_root>
 逃生口（--allow-manual-review "<理由>"，门禁默认行为不变）：
    盲检子代理不可用（平台无 academic-blind-reviewer / 子代理反复失败）时，才用
    此显式人工放行。仅放行「上一节盲检」这一项，其余硬检查照常。放行必留痕：写
-   <root>/.review_pass/<上一节>.json（manual:true+reason+timestamp）并追加
-   <root>/.review_pass/MANUAL_REVIEW_AUDIT.log；不是静默跳过。理由为空即拒绝放行。
+   <root>/.review_pass/<上一节>.json（manual:true+reason+timestamp，能定位稿件时加
+   file+file_sha256）并追加 <root>/.review_pass/MANUAL_REVIEW_AUDIT.log；不是静默跳过。
+   理由为空即拒绝放行。放行标记带指纹时，稿件再被改动即失效，需再次放行或重新盲检。
 
 降级 warning（不阻断）：
 - 缩略词一致：跑 abbreviation_consistency.py 扫 drafts/（重复定义 / 未定义就用 /
@@ -41,13 +46,22 @@ CLI：python3 prewrite_gate.py --section <section_id> --root <project_root>
 
 from __future__ import annotations
 
+import sys as _sys
+try:  # Windows GBK 控制台/管道捕获下 UTF-8 防 UnicodeEncodeError
+    _sys.stdout.reconfigure(encoding="utf-8")
+    _sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 import argparse
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 PLACEHOLDER_TOKENS = ("CITE_PENDING", "DATA_PENDING", "【待")
 
@@ -70,17 +84,119 @@ def _paper_identity(item):
     return None
 
 
-def record_manual_review(root, section, reason):
+DRAFT_NAME_RE = re.compile(r"section_([0-9]+(?:_[0-9]+)*)\.md", re.IGNORECASE)
+
+
+def _draft_sha256(path):
+    """稿件指纹："sha256:" + 稿件字节的 SHA-256 十六进制。读不到返回 None。"""
+    try:
+        return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _locate_prev_draft(root, section, marker):
+    """定位某一节的稿件，返回解析后的 Path；定位不到返回 None。
+
+    优先用标记的 file 字段（相对项目根），解析后须在 <root>/drafts/ 内。
+    标记没有 file 字段时，在 drafts/ 下找文件名数字段与节号相等的唯一 section_*.md。
+    """
+    drafts_dir = (Path(root) / "drafts").resolve()
+    recorded = marker.get("file") if isinstance(marker, dict) else None
+    if isinstance(recorded, str) and recorded.strip():
+        candidate = (Path(root) / recorded).resolve()
+        try:
+            candidate.relative_to(drafts_dir)
+        except ValueError:
+            return None
+        return candidate if candidate.is_file() else None
+    try:
+        target = [int(part) for part in str(section).split(".")]
+    except ValueError:
+        return None
+    matches = []
+    if drafts_dir.is_dir():
+        for item in sorted(drafts_dir.iterdir()):
+            name_match = DRAFT_NAME_RE.fullmatch(item.name)
+            if name_match and item.is_file() \
+                    and [int(part) for part in name_match.group(1).split("_")] == target:
+                matches.append(item)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _draft_rel(root, draft):
+    """稿件相对项目根的正斜杠路径，例如 drafts/section_01_01.md。"""
+    return "drafts/" + draft.relative_to((Path(root) / "drafts").resolve()).as_posix()
+
+
+def _judge_prev_marker(root, prev, marker):
+    """按固定顺序判定上一节的通过标记，返回 (是否通过, 未通过原因)。
+
+    通过标记必须与稿件当前内容绑定。标记只写 passed:true 而不带指纹的旧形态不再放行，
+    否则稿件在通过后被改动，下一节仍会被放行。
+    """
+    if not isinstance(marker, dict):
+        return False, "gate_missing"
+    passed = marker.get("passed") is True
+    recorded = marker.get("file_sha256")
+
+    def fingerprint_matches():
+        draft = _locate_prev_draft(root, prev, marker)
+        return bool(recorded) and draft is not None and _draft_sha256(draft) == recorded
+
+    if passed and marker.get("manual"):
+        # 不带指纹的人工放行标记按旧行为放行。
+        if not recorded or fingerprint_matches():
+            return True, None
+        return False, "draft_changed"
+    if passed and marker.get("stage") == "reviewed" and isinstance(marker.get("review"), dict):
+        return (True, None) if fingerprint_matches() else (False, "draft_changed")
+    if marker.get("stage") == "gate_passed":
+        return False, "review_pending" if fingerprint_matches() else "draft_changed"
+    if passed:
+        return False, "legacy_marker"
+    return False, "gate_missing"
+
+
+def _blind_review_hint(prev, reason, draft_rel):
+    """上一节盲检未通过时的提示：固定开头，后接原因与下一步命令，末尾是人工放行说明。"""
+    draft_arg = draft_rel or "drafts/section_XX_XX.md"
+    check_cmd = f"python3 scripts/section_gate.py --section {prev} --file {draft_arg} --root ."
+    if reason == "review_pending":
+        body = (
+            "上一节已过节门禁，盲检未完成。run: python3 scripts/delegate_review.py pack "
+            f"--checklist \"[DOD_CHECKLIST]\" --gate section-dod --workdir .review_return/{prev} "
+            f"--files {draft_arg} outline.md data/literature_index.json data/synthesis_matrix.json"
+            f"，派一个子代理写回裁决后 run: {check_cmd} --finalize --checklist \"[DOD_CHECKLIST]\""
+        )
+    elif reason == "draft_changed":
+        body = f"上一节稿件在通过后被改动，需重跑检查模式与盲检。run: {check_cmd}"
+    elif reason == "legacy_marker":
+        body = f"上一节的标记来自旧版流程，不含稿件指纹，需重跑检查模式与盲检。run: {check_cmd}"
+    else:
+        body = f"上一节没有通过标记。run: {check_cmd}"
+    return (
+        f"previous section {prev!r} blind review not passed ({reason}). {body}"
+        "。盲检子代理不可用时由用户裁决后人工放行，加 --allow-manual-review \"<理由>\""
+    )
+
+
+def record_manual_review(root, section, reason, draft=None):
     """逃生口留痕：盲检子代理不可用时对上一节盲检做显式人工放行。
 
     写 <root>/.review_pass/<section>.json（manual:true）+ 追加审计日志，
     使后续 prewrite_gate 天然通过且全程可追溯。绝非静默跳过。
+    能定位稿件时记下 file 与 file_sha256，放行只对这一版稿件有效。
     """
     pass_dir = os.path.join(root, ".review_pass")
     os.makedirs(pass_dir, exist_ok=True)
     ts = datetime.now(timezone.utc).isoformat()
     marker = {"passed": True, "manual": True, "section": section,
               "reason": reason, "timestamp": ts}
+    fingerprint = _draft_sha256(draft) if draft is not None else None
+    if fingerprint is not None:
+        marker["file"] = _draft_rel(root, draft)
+        marker["file_sha256"] = fingerprint
     with open(os.path.join(pass_dir, f"{section}.json"), "w", encoding="utf-8") as f:
         json.dump(marker, f, ensure_ascii=False, indent=2)
     with open(os.path.join(pass_dir, "MANUAL_REVIEW_AUDIT.log"), "a", encoding="utf-8") as f:
@@ -237,12 +353,77 @@ def load_outline_order(root):
     return order
 
 
-def completed_sections(root):
+def load_project_state(root):
+    """读取 <root>/state.json；缺失或非对象返回空 dict。"""
     payload = _load_json(os.path.join(root, "state.json"))
-    if isinstance(payload, dict):
-        done = payload.get("completed_sections")
-        if isinstance(done, list):
-            return [str(s) for s in done]
+    return payload if isinstance(payload, dict) else {}
+
+
+def is_polish_mode(state):
+    """当且仅当 state.json['mode'] == 'polish' 时返回 True。"""
+    if not isinstance(state, dict):
+        return False
+    return str(state.get("mode", "")).strip().lower() == "polish"
+
+
+def is_keep_section(state, section):
+    """判断 section 在 state.json 中是否标记为原稿保留节（keep）。
+
+    兼容合法状态表示：
+    - keep_sections: ["1.1", ...]
+    - section_status / section_actions: {"1.1": "keep"} 或 {"1.1": {"status"|"action": "keep"}}
+    - sections: dict 或 list([{"id"|"section"|"section_id": "1.1", "status"|"action": "keep"}])
+    """
+    if not isinstance(state, dict):
+        return False
+    target = str(section).strip()
+    if not target:
+        return False
+
+    def _entry_is_keep(val):
+        if isinstance(val, str):
+            return val.strip().lower() == "keep"
+        if isinstance(val, dict):
+            return (
+                str(val.get("status", "")).strip().lower() == "keep"
+                or str(val.get("action", "")).strip().lower() == "keep"
+            )
+        return False
+
+    keep_list = state.get("keep_sections")
+    if isinstance(keep_list, list) and _section_matches(target, keep_list):
+        return True
+
+    for map_key in ("section_status", "section_actions"):
+        mapping = state.get(map_key)
+        if isinstance(mapping, dict):
+            for k, v in mapping.items():
+                if str(k).strip() == target and _entry_is_keep(v):
+                    return True
+
+    sections_field = state.get("sections")
+    if isinstance(sections_field, dict):
+        for k, v in sections_field.items():
+            if str(k).strip() == target and _entry_is_keep(v):
+                return True
+    elif isinstance(sections_field, list):
+        for item in sections_field:
+            if not isinstance(item, dict):
+                continue
+            sid = str(
+                item.get("id") or item.get("section") or item.get("section_id") or ""
+            ).strip()
+            if sid == target and _entry_is_keep(item):
+                return True
+
+    return False
+
+
+def completed_sections(root):
+    payload = load_project_state(root)
+    done = payload.get("completed_sections")
+    if isinstance(done, list):
+        return [str(s) for s in done]
     return []
 
 
@@ -372,6 +553,9 @@ def main():
                           "warnings": []}, ensure_ascii=False))
         return 1
 
+    state = load_project_state(root)
+    polish_mode = is_polish_mode(state)
+
     # ---- check 2: 大纲就位 ----
     order = load_outline_order(root)
     if not order:
@@ -404,7 +588,8 @@ def main():
         prev = order[order.index(section) - 1]
         pass_path = os.path.join(root, ".review_pass", f"{prev}.json")
         marker = _load_json(pass_path)
-        if isinstance(marker, dict) and marker.get("passed") is True:
+        review_ok, review_reason = _judge_prev_marker(root, prev, marker)
+        if review_ok:
             chk = {"name": "blind_review", "ok": True, "prev": prev}
             if marker.get("manual"):
                 chk["manual"] = True
@@ -412,25 +597,39 @@ def main():
                     f"section {prev!r} 盲检为人工放行(manual override, reason={marker.get('reason', '')!r})；"
                     f"语义正确性未经独立盲检核验")
             checks.append(chk)
+        elif polish_mode and is_keep_section(state, prev):
+            checks.append({
+                "name": "blind_review",
+                "ok": True,
+                "prev": prev,
+                "skipped": True,
+                "reason": "polish_mode",
+                "note": "keep section exempt in polish mode",
+            })
         elif args.allow_manual_review is not None:
             reason = (args.allow_manual_review or "").strip()
             if not reason:
                 failures.append(
                     "--allow-manual-review 需附非空理由（谁放行、为何盲检子代理不可用）")
-                checks.append({"name": "blind_review", "ok": False, "prev": prev})
+                checks.append({"name": "blind_review", "ok": False, "prev": prev,
+                               "reason": review_reason})
             else:
-                record_manual_review(root, prev, reason)
+                # 既有标记的 file 可能已失效（稿件改名等），定位不到时退回按节号查找。
+                prev_draft = (_locate_prev_draft(root, prev, marker)
+                              or _locate_prev_draft(root, prev, None))
+                record_manual_review(root, prev, reason, prev_draft)
                 warnings.append(
                     f"section {prev!r} 盲检由 --allow-manual-review 人工放行；已留痕 "
                     f".review_pass/{prev}.json + .review_pass/MANUAL_REVIEW_AUDIT.log；"
                     f"语义正确性未经独立盲检核验")
                 checks.append({"name": "blind_review", "ok": True, "prev": prev, "manual": True})
         else:
-            failures.append(
-                f"previous section {prev!r} blind review not passed or marker missing; "
-                f"run: delegate_review.py verify --section {prev}"
-                f"（盲检子代理不可用时可显式人工放行：加 --allow-manual-review \"<理由>\"）")
-            checks.append({"name": "blind_review", "ok": False, "prev": prev})
+            prev_draft = (_locate_prev_draft(root, prev, marker)
+                          or _locate_prev_draft(root, prev, None))
+            failures.append(_blind_review_hint(
+                prev, review_reason, _draft_rel(root, prev_draft) if prev_draft else None))
+            checks.append({"name": "blind_review", "ok": False, "prev": prev,
+                           "reason": review_reason})
     else:
         checks.append({"name": "blind_review", "ok": True, "note": "first section, N/A"})
 
@@ -503,6 +702,16 @@ def main():
                 f"section {section!r}(level {level}) 文献 {n_rows} 条 < 软目标 {soft_target}；"
                 f"建议补足以保证综述覆盖度（不阻断）")
         checks.append(chk)
+    elif polish_mode:
+        checks.append({
+            "name": "literature_matrix",
+            "ok": True,
+            "rows": n_rows,
+            "level": level,
+            "floor": floor,
+            "skipped": True,
+            "reason": "polish_mode",
+        })
     else:
         failures.append(
             f"section {section!r}(level {level}) 文献矩阵仅 {n_rows} 条 < 硬地板 {floor}")
@@ -517,6 +726,13 @@ def main():
         evidence = section_search_evidence(root, section, warnings)
         if evidence:
             checks.append({"name": "section_search_done", "ok": True, "evidence": evidence})
+        elif polish_mode:
+            checks.append({
+                "name": "section_search_done",
+                "ok": True,
+                "skipped": True,
+                "reason": "polish_mode",
+            })
         elif args.allow_no_search is not None:
             reason = (args.allow_no_search or "").strip()
             if not reason:

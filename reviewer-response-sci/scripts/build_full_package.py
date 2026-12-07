@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import sys
 import tempfile
@@ -15,6 +16,18 @@ from pathlib import Path
 from typing import Any
 
 from docx import Document
+from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from rebuttal_rules import (  # noqa: E402
+    configure_utf8_stdio,
+    get_valid_unit_exceptions,
+    load_user_confirmations,
+)
 
 
 @dataclass
@@ -125,15 +138,163 @@ def read_docx_paragraphs(path: Path | bytes) -> list[dict[str, Any]]:
     return rows
 
 
-def extract_email(text: str) -> str:
-    m = re.search(r"Response Letter\n(.*?)\n\nReviewers' comments:", text, re.S)
-    if m:
-        return m.group(1).strip()
-    return (
-        "Dear Editor and Reviewers,\n\n"
-        "Thank you for your constructive comments. We revised the manuscript point by point and addressed each concern below.\n\n"
-        "Sincerely,\nThe Authors"
-    )
+_W_P = qn("w:p")
+_W_TBL = qn("w:tbl")
+_W_TR = qn("w:tr")
+_W_TRPR = qn("w:trPr")
+_W_GRIDBEFORE = qn("w:gridBefore")
+_W_TC = qn("w:tc")
+_W_TCPR = qn("w:tcPr")
+_W_GRIDSPAN = qn("w:gridSpan")
+_W_VAL = qn("w:val")
+_W_T = qn("w:t")
+_W_BR = qn("w:br")
+_W_CR = qn("w:cr")
+_W_TAB = qn("w:tab")
+_W_NOBREAKHYPHEN = qn("w:noBreakHyphen")
+
+
+def _read_xml_int_val(parent_elm: Any, child_tag: str, *, default: int, min_value: int) -> int:
+    if parent_elm is None:
+        return default
+    child = parent_elm.find(child_tag)
+    if child is None:
+        return default
+    raw = child.get(_W_VAL)
+    if raw is None:
+        return default
+    try:
+        val = int(str(raw).strip())
+    except (ValueError, TypeError):
+        return default
+    return val if val >= min_value else default
+
+
+def _extract_paragraph_xml_text(p_elm: Any) -> str:
+    parts: list[str] = []
+    for node in p_elm.iter():
+        tag = node.tag
+        if tag == _W_T:
+            if node.text:
+                parts.append(node.text)
+        elif tag in (_W_BR, _W_CR):
+            parts.append("\n")
+        elif tag == _W_TAB:
+            parts.append("\t")
+        elif tag == _W_NOBREAKHYPHEN:
+            parts.append("-")
+    return "".join(parts)
+
+
+def _parse_docx_table_xml(tbl_elm: Any) -> list[list[dict[str, Any]]]:
+    table_rows: list[list[dict[str, Any]]] = []
+    for tr_elm in tbl_elm.findall(_W_TR):
+        col_cursor = _read_xml_int_val(tr_elm.find(_W_TRPR), _W_GRIDBEFORE, default=0, min_value=0)
+        row_cells: list[dict[str, Any]] = []
+        for tc_elm in tr_elm.findall(_W_TC):
+            col_span = _read_xml_int_val(tc_elm.find(_W_TCPR), _W_GRIDSPAN, default=1, min_value=1)
+            lines: list[str] = []
+            for p_elm in tc_elm.findall(_W_P):
+                raw_p = _extract_paragraph_xml_text(p_elm)
+                for seg in raw_p.split("\n"):
+                    cleaned = simplify_ws(seg)
+                    if cleaned:
+                        lines.append(cleaned)
+            all_parts = [
+                txt for txt in (_extract_paragraph_xml_text(p_elm) for p_elm in tc_elm.iter(_W_P))
+                if txt
+            ]
+            row_cells.append(
+                {
+                    "col_start": col_cursor,
+                    "col_span": col_span,
+                    "lines": lines,
+                    "all_text": "\n".join(all_parts),
+                }
+            )
+            col_cursor += col_span
+        table_rows.append(row_cells)
+    return table_rows
+
+
+def extract_docx_tables_by_unit_in_memory(
+    docx_path: Path | bytes,
+    prefix: str,
+    units: list[dict[str, Any]] | None = None,
+) -> dict[str, list[list[list[dict[str, Any]]]]]:
+    """Extract top-level DOCX tables in memory and assign each table to a unit_id."""
+    if units is None:
+        units = atomize_docx_units_in_memory(docx_path, prefix)
+    if not units:
+        return {}
+
+    doc = docx_from_bytes(docx_path) if isinstance(docx_path, (bytes, bytearray)) else Document(str(docx_path))
+    body = doc.element.body
+    if body is None or body.find(_W_TBL) is None:
+        return {}
+
+    p_idx = 0
+    last_nonempty_p: int | None = None
+    pending_tables: list[dict[str, Any]] = []
+    body_tables: list[dict[str, Any]] = []
+
+    for child in body:
+        tag = child.tag
+        if tag == _W_P:
+            if Paragraph(child, doc).text.strip():
+                if pending_tables:
+                    for tbl_rec in pending_tables:
+                        tbl_rec["next_p"] = p_idx
+                    pending_tables.clear()
+                last_nonempty_p = p_idx
+            p_idx += 1
+        elif tag == _W_TBL:
+            rec = {"elm": child, "prev_p": last_nonempty_p, "next_p": None}
+            body_tables.append(rec)
+            pending_tables.append(rec)
+
+    if not body_tables:
+        return {}
+
+    para_to_last: dict[int, str] = {}
+    para_to_first: dict[int, str] = {}
+    for u in units:
+        uid = str(u.get("unit_id") or "").strip()
+        if not uid:
+            continue
+        raw_indices = u.get("source_paragraph_indices")
+        if not isinstance(raw_indices, list):
+            continue
+        for pi in raw_indices:
+            if isinstance(pi, int) and not isinstance(pi, bool):
+                para_to_last[pi] = uid
+                para_to_first.setdefault(pi, uid)
+
+    first_uid = str(units[0].get("unit_id") or "").strip()
+    by_unit: dict[str, list[list[list[dict[str, Any]]]]] = {}
+    for rec in body_tables:
+        prev_p = rec["prev_p"]
+        next_p = rec["next_p"]
+        target_uid: str | None = None
+
+        if prev_p is not None and prev_p in para_to_last:
+            target_uid = para_to_last[prev_p]
+        if target_uid is None and next_p is not None:
+            min_p = min((pi for pi in para_to_first if pi >= next_p), default=None)
+            if min_p is not None:
+                target_uid = para_to_first[min_p]
+        if target_uid is None and prev_p is not None:
+            max_p = max((pi for pi in para_to_last if pi < prev_p), default=None)
+            if max_p is not None:
+                target_uid = para_to_last[max_p]
+        if target_uid is None:
+            target_uid = first_uid
+
+        if not target_uid:
+            continue
+        by_unit.setdefault(target_uid, []).append(_parse_docx_table_xml(rec["elm"]))
+
+    return by_unit
 
 
 # Editor comment block headers (English + Chinese). Editor sits as a top-level
@@ -145,6 +306,62 @@ EDITOR_BLOCK_PATTERN = (
     r"Editor(?:'s)?\s+Requests?|Editorial\s+Comments?|Editor)\s*[:：]|"
     r"(?:编辑意见|编辑要求|编辑评论|来自编辑的意见|编辑)\s*[:：]"
 )
+
+_INCOMING_EMAIL_BOUNDARY_RE = re.compile(
+    r"(?mi)^[ \t]*(?:"
+    r"Reviewers?'?\s+comments?\s*[:：]?|"
+    r"(?:\d+[.)]\s*)?Reviewer\s*#?\s*\d+\s*[:：]|"
+    r"(?:\d+[.)]\s*)?(?:" + EDITOR_BLOCK_PATTERN + r")"
+    r")"
+)
+_EDITORIAL_SALUTATION_RE = re.compile(
+    r"(?im)^[ \t]*(Dear\s+(?:Dr\.?|Prof\.?|Professor|Authors?|Colleagues?|Mr\.?|Ms\.?|Mrs\.?|"
+    r"Corresponding\s+Author|[A-Za-z][A-Za-z.\- ]{0,40})[^\n]*)"
+)
+
+
+def extract_incoming_email(text: str) -> str:
+    """Extract the incoming editorial letter text if present; return '' when absent."""
+    m = re.search(r"Response Letter\n(.*?)\n\nReviewers' comments:", text, re.S)
+    if m:
+        return m.group(1).strip()
+
+    b_match = _INCOMING_EMAIL_BOUNDARY_RE.search(text)
+    preamble = text[: b_match.start()] if b_match else ""
+    if preamble.strip():
+        dear_m = _EDITORIAL_SALUTATION_RE.search(preamble)
+        if dear_m:
+            return preamble[dear_m.start(1) :].strip()
+    return ""
+
+
+def compute_incoming_email_sha256(incoming_text: str) -> str:
+    """Compute whitespace-normalized SHA-256 digest of incoming email text."""
+    normalized = " ".join(incoming_text.split())
+    return "sha256:" + sha256_hex(normalized.encode("utf-8"))
+
+
+_LEGACY_FALLBACK_EMAIL = (
+    "Dear Editor and Reviewers,\n\n"
+    "Thank you for your constructive comments. We revised the manuscript point by point and addressed each concern below.\n\n"
+    "Sincerely,\nThe Authors"
+)
+
+
+def extract_semantic_email(text: str) -> str:
+    """Extract semantic email text using legacy 2.29.1 rules with BOM/CRLF normalization."""
+    cleaned = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    m = re.search(r"Response Letter\n(.*?)\n\nReviewers' comments:", cleaned, re.S)
+    if m:
+        return m.group(1).strip()
+    return _LEGACY_FALLBACK_EMAIL
+
+
+def extract_email(text: str) -> str:
+    incoming = extract_incoming_email(text)
+    if incoming:
+        return incoming
+    return "[TODO: replace with authored cover letter]\n\n" + _LEGACY_FALLBACK_EMAIL
 
 
 def normalize_block_label(raw: str) -> str:
@@ -658,13 +875,12 @@ def unit_json_relpath(unit_id: str, kind: str) -> str:
     return f"{folder}/{suffix}.json"
 
 
-def atomize_docx_units(docx_path: Path | bytes, out_dir: Path, prefix: str) -> list[dict[str, Any]]:
+def atomize_docx_units_in_memory(docx_path: Path | bytes, prefix: str) -> list[dict[str, Any]]:
     raw_rows = read_docx_paragraphs(docx_path)
     rows: list[dict[str, Any]] = []
     for r in raw_rows:
         rows.extend(split_row_by_inline_back_matter_headings(r))
     units: list[dict[str, Any]] = []
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     sections: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
@@ -818,8 +1034,18 @@ def atomize_docx_units(docx_path: Path | bytes, out_dir: Path, prefix: str) -> l
                 },
             }
             units.append(unit)
-            (out_dir / f"{unit_no:04d}.json").write_text(json.dumps(unit, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    return units
+
+
+def atomize_docx_units(docx_path: Path | bytes, out_dir: Path, prefix: str) -> list[dict[str, Any]]:
+    units = atomize_docx_units_in_memory(docx_path, prefix)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for unit in units:
+        unit_no = int(unit["order"])
+        (out_dir / f"{unit_no:04d}.json").write_text(
+            json.dumps(unit, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
     return units
 
 
@@ -1050,6 +1276,40 @@ def build_email_unit(src: dict[str, str], email_text: str) -> dict[str, Any]:
     }
 
 
+_EMAIL_PLACEHOLDER_MARKERS = (
+    "[todo:",
+    "待ai",
+    "ai_fill_required",
+    "not provided by user",
+)
+_EMAIL_TODO_WORD_RE = re.compile(r"\btodo\b", re.IGNORECASE)
+
+
+def _is_authored_email_unit(payload: Any, incoming_email_sha: str) -> bool:
+    """Return True iff payload is a valid dict whose content.response_en has been
+    overwritten with an authored outgoing cover letter (non-empty, free of
+    placeholders, and whitespace-normalized SHA-256 differs from incoming email).
+    """
+    if not isinstance(payload, dict):
+        return False
+    content = payload.get("content")
+    if not isinstance(content, dict):
+        return False
+    resp_en = content.get("response_en")
+    if not isinstance(resp_en, str) or not resp_en.strip():
+        return False
+    low = resp_en.strip().lower()
+    if any(marker in low for marker in _EMAIL_PLACEHOLDER_MARKERS):
+        return False
+    if _EMAIL_TODO_WORD_RE.search(resp_en):
+        return False
+    if compute_incoming_email_sha256(resp_en) == incoming_email_sha:
+        return False
+    if compute_incoming_email_sha256(resp_en) == compute_incoming_email_sha256(_LEGACY_FALLBACK_EMAIL):
+        return False
+    return True
+
+
 def write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1084,7 +1344,13 @@ def build_index(units: list[dict[str, Any]]) -> dict[str, Any]:
     return {"toc": {"root": "审稿回复目录", "reviewers": reviewers}}
 
 
-def render_html(project_title: str, index_data: dict[str, Any], units: list[dict[str, Any]]) -> str:
+def render_html(
+    project_title: str,
+    index_data: dict[str, Any],
+    units: list[dict[str, Any]],
+    *,
+    user_exceptions: dict[str, dict[str, dict[str, Any]]] | None = None,
+) -> str:
     unit_by_id = {u["unit_id"]: u for u in units}
 
     def _pick_focus_paragraph(original_text: str, anchor_sentence: str) -> str:
@@ -1227,9 +1493,32 @@ def render_html(project_title: str, index_data: dict[str, Any], units: list[dict
                     else ""
                 )
 
+                exc_map = (user_exceptions or {}).get(uid) if isinstance(user_exceptions, dict) else None
+                exc_banner_parts: list[str] = []
+                if isinstance(exc_map, dict):
+                    for kind_key, label_zh in (
+                        ("deferred", "DEFERRED 待补"),
+                        ("manual", "MANUAL 手改"),
+                        ("user_stat", "USER_STAT 人工统计"),
+                    ):
+                        rec = exc_map.get(kind_key)
+                        if isinstance(rec, dict):
+                            r_reason = str(rec.get("reason", "")).strip()
+                            r_time = str(rec.get("confirmed_at", "")).strip()
+                            exc_banner_parts.append(
+                                f'<div class="exception-banner">'
+                                f'<strong>用户确认状态（{escape(label_zh)}）</strong>'
+                                f'<ul>'
+                                f'<li>例外类型 {escape(kind_key)}</li>'
+                                f'<li>登记理由 {escape(r_reason)}</li>'
+                                f'<li>登记时间 {escape(r_time)}</li>'
+                                f'</ul></div>'
+                            )
+                exc_banner_html = "\n".join(exc_banner_parts) + ("\n" if exc_banner_parts else "")
+
                 pages.append(
                     f'''<section id="page-{escape(uid)}" class="page"><h2>{escape(unit['title'])}</h2>
-{strategy_html}<div class="card"><h3>1) 审稿意见与中文理解</h3>
+{exc_banner_html}{strategy_html}<div class="card"><h3>1) 审稿意见与中文理解</h3>
 <div class="stack-box"><h4>原始审稿意见（English）</h4><p>{escape(unit['content']['reviewer_comment_en'])}</p></div>
 <div class="stack-box"><h4>审稿意见中文翻译（直译）</h4><p>{escape(comment_zh)}</p></div>
 <div class="stack-box"><h4>审稿意见中文理解</h4><p>{escape(intent_zh)}</p></div>
@@ -1338,6 +1627,8 @@ h2{{color:var(--accent);margin:0 0 10px;font-size:1.4rem}}h3{{margin:0 0 10px;co
 .mark-add{{font-weight:700;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:2px;background:#fff3c4;padding:0 2px;border-radius:3px}}
 .tag{{display:inline-block;padding:2px 8px;border-radius:999px;color:#fff;font-size:.8rem;font-weight:600;margin-right:6px}}.core{{background:#8f1f18}}.support{{background:#8a5b2b}}
 .img-placeholder{{border:1px dashed #c5a171;background:#fff7ed;border-radius:10px;padding:10px 12px;color:#7a4b1b;margin:8px 0}}
+.exception-banner{{border:2px solid #b45309;background:#fffbeb;border-radius:10px;padding:10px 14px;color:#78350f;margin:0 0 12px}}
+.exception-banner ul{{margin:6px 0 0;padding-left:18px}}
 figure{{margin:8px 0;border:1px dashed var(--line);padding:10px;border-radius:10px;background:#fafcff}}img{{max-width:100%;height:auto;min-height:80px;background:#fff;border:1px solid var(--line);border-radius:7px}}
 .table-wrap{{overflow-x:auto}}table{{width:100%;border-collapse:collapse}}th,td{{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}}th{{background:#edf4ff}}
 @media (max-width:980px){{.layout{{grid-template-columns:1fr}}.resizer{{display:none}}.sidebar{{position:relative;height:auto;border-right:none;border-bottom:1px solid var(--line)}}}}
@@ -1475,7 +1766,18 @@ def build_input_identity(args: argparse.Namespace, raw_hex: dict[str, str | None
     }
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Build full reviewer package: atomic json + hierarchical html")
     parser.add_argument("--comments", required=True)
     parser.add_argument("--manuscript", required=True)
@@ -1502,7 +1804,9 @@ def main() -> int:
         try:
             input_bytes[label] = Path(value).read_bytes()
         except OSError as exc:
-            print(f"BUILD INPUT ERROR: {label} 不可读: {value} ({exc.__class__.__name__})")
+            err_msg = f"BUILD INPUT ERROR: {label} 不可读: {value} ({exc.__class__.__name__})"
+            print(err_msg)
+            print(err_msg, file=sys.stderr)
             print(json.dumps({"error_code": "input_unreadable", "input": label,
                               "path": str(value)}, ensure_ascii=False))
             return 2
@@ -1533,20 +1837,28 @@ def main() -> int:
                 return 2
 
     # ---- 纯内存/staging 解析：先算 semantic identity，再决定能不能写 ----
-    comments_text = read_docx_text_from_bytes(input_bytes["comments"])
-    email_text = extract_email(comments_text)
-    rows = collect_comment_pairs(comments_text)
-    new_comments_semantic = comments_semantic_sha256(rows, email_text)
-    new_manuscript_semantic = docx_semantic_sha256(input_bytes["manuscript"])
-    new_si_semantic = (docx_semantic_sha256(input_bytes["si"])
-                       if input_bytes["si"] is not None else ABSENT_SENTINEL)
+    try:
+        comments_text = read_docx_text_from_bytes(input_bytes["comments"])
+        incoming_email_raw = extract_incoming_email(comments_text)
+        incoming_email_sha = compute_incoming_email_sha256(incoming_email_raw)
+        email_text = extract_email(comments_text)
+        rows = collect_comment_pairs(comments_text)
+        new_comments_semantic = comments_semantic_sha256(rows, extract_semantic_email(comments_text))
+        new_manuscript_semantic = docx_semantic_sha256(input_bytes["manuscript"])
+        new_si_semantic = (docx_semantic_sha256(input_bytes["si"])
+                           if input_bytes["si"] is not None else ABSENT_SENTINEL)
 
-    with tempfile.TemporaryDirectory(prefix="rrs_staging_") as staging:
-        staging_dir = Path(staging)
-        manuscript_units = atomize_docx_units(
-            input_bytes["manuscript"], staging_dir / "manuscript_units", "m")
-        si_units = (atomize_docx_units(input_bytes["si"], staging_dir / "si_units", "s")
-                    if input_bytes["si"] is not None else [])
+        with tempfile.TemporaryDirectory(prefix="rrs_staging_") as staging:
+            staging_dir = Path(staging)
+            manuscript_units = atomize_docx_units(
+                input_bytes["manuscript"], staging_dir / "manuscript_units", "m")
+            si_units = (atomize_docx_units(input_bytes["si"], staging_dir / "si_units", "s")
+                        if input_bytes["si"] is not None else [])
+    except Exception as exc:
+        err_msg = f"BUILD DOCX PARSE ERROR: 无法解析输入 DOCX ({exc.__class__.__name__}: {exc})"
+        print(err_msg, file=sys.stderr)
+        print(json.dumps({"error_code": "docx_parse_error", "detail": str(exc)}, ensure_ascii=False))
+        return 2
 
     # ---- 写前身份冲突检查（比较通过才允许发布任何产品）----
     state_path = project_root / "project_state.json"
@@ -1611,98 +1923,150 @@ def main() -> int:
         "si_docx": str(Path(args.si).resolve()) if args.si else "",
     }
 
-    # ---- 发布（此后才允许写项目目录）----
-    manuscript_units_dir.mkdir(parents=True, exist_ok=True)
-    for u in manuscript_units:
-        write_json(project_root / unit_json_relpath(u["unit_id"], "m"), u)
-    if args.si:
-        si_units_dir.mkdir(parents=True, exist_ok=True)
-        for u in si_units:
-            write_json(project_root / unit_json_relpath(u["unit_id"], "s"), u)
+    # ---- 写前确认账本校验（损坏时零写入返回 2）----
+    ledger, ledger_err = load_user_confirmations(project_root)
+    if ledger_err is not None:
+        print(f"BUILD CONFIRMATION ERROR: {ledger_err}", file=sys.stderr)
+        print(json.dumps({"error_code": "confirmation_ledger_invalid", "detail": ledger_err}, ensure_ascii=False))
+        return 2
 
-    units: list[dict[str, Any]] = []
-    email_unit = build_email_unit(src, email_text)
-    write_json(units_dir / "000_email.json", email_unit)
-    units.append(email_unit)
-
-    order = 1
-    for row in rows:
-        safe_reviewer = row.reviewer.replace(" ", "").replace("#", "")
-        num = f"{int(row.number):02d}" if row.number.isdigit() else row.number
-        fname = f"{order:03d}_{safe_reviewer}_{row.section}_{num}.json"
-        unit_path = units_dir / fname
-        fingerprint = comment_fingerprint(row.reviewer, row.section, row.number, row.comment_en)
-        unit = build_comment_unit(order, row, src, manuscript_units, si_units)
-        unit["source"] = {**src, "reviewer_comment_fingerprint": fingerprint}
-        previous = reuse_by_fingerprint.get(fingerprint)
-        if previous is not None:
-            # 保留人工字段（content/status 整体承接），provenance/顺序/编号取当前解析。
-            unit["content"] = previous.get("content", unit["content"])
-            unit["status"] = previous.get("status", unit["status"])
-            print(f"REUSE (fingerprint match): {fname}")
-        write_json(unit_path, unit)
-        units.append(unit)
-        order += 1
-
-    index_data = build_index(units)
-    write_json(project_root / "index.json", index_data)
-
-    project_state = {
-        "skill": "reviewer-response-sci",
-        "project_title": args.title,
-        "generated_at": date.today().isoformat(),
-        "input_identity": input_identity,
-        "counts": {
-            "total_units": len(units),
-            "comment_units": len(units) - 1,
-            "manuscript_units": len(manuscript_units),
-            "si_units": len(si_units),
-        },
-        "paths": {
-            "units_dir": str(units_dir.resolve()),
-            "manuscript_units_dir": str(manuscript_units_dir.resolve()),
-            "si_units_dir": str(si_units_dir.resolve()),
-            "index_json": str((project_root / "index.json").resolve()),
-            "output_html": str(Path(args.output_html).resolve()),
-        },
-    }
-    write_json(project_root / "project_state.json", project_state)
-
-    # B9 fix: generate manuscript_edit_plan.md skeleton (one row per comment unit)
-    # Each row has uid + [PENDING Step 7] placeholder for revised text.
-    edit_plan_path = project_root / "manuscript_edit_plan.md"
-    if not edit_plan_path.exists():
-        plan_lines = [
-            "# Manuscript Edit Plan\n",
-            "\n",
-            "| unit_id | reviewer | section | comment# | target_doc | section_heading | para_index | Word Find key sentence | revised text to insert |\n",
-            "|---------|----------|---------|----------|------------|-----------------|------------|------------------------|------------------------|\n",
-        ]
-        for u in units:
-            if u.get("section") == "email":
-                continue
-            uid = u["unit_id"]
-            reviewer = u.get("reviewer", "")
-            section = u.get("section", "")
-            cnum = u.get("comment_number", "")
-            aloc = u.get("content", {}).get("atomic_location", {})
-            heading = aloc.get("manuscript_heading_context") or aloc.get("si_heading_context") or "N/A"
-            para_idx = str(aloc.get("manuscript_paragraph_index", aloc.get("si_paragraph_index", "N/A")))
-            key_sent = aloc.get("manuscript_sentence_text") or "N/A"
-            key_sent = " ".join(str(key_sent).split())[:80]
-            target_doc = "SI" if aloc.get("si_unit_id") and not aloc.get("manuscript_unit_id") else "manuscript"
-            plan_lines.append(
-                f"| {uid} | {reviewer} | {section} | {cnum} | {target_doc} | {heading} | {para_idx} | {key_sent} | [PENDING Step 7] |\n"
-            )
-        edit_plan_path.write_text("".join(plan_lines), encoding="utf-8")
-        print(f"WROTE edit plan skeleton: {edit_plan_path} ({len(plan_lines) - 4} comment rows)")
-    else:
-        print(f"SKIP edit plan (already exists): {edit_plan_path}")
-
-    html = render_html(project_title=args.title, index_data=index_data, units=units)
     out_html = Path(args.output_html)
-    out_html.parent.mkdir(parents=True, exist_ok=True)
-    out_html.write_text(html, encoding="utf-8")
+    if out_html.exists() and out_html.is_dir():
+        err_msg = f"BUILD WRITE ERROR: output_html is an existing directory: {out_html}"
+        print(err_msg, file=sys.stderr)
+        return 2
+
+    # ---- 发布（此后才允许写项目目录）----
+    try:
+        manuscript_units_dir.mkdir(parents=True, exist_ok=True)
+        for u in manuscript_units:
+            write_json(project_root / unit_json_relpath(u["unit_id"], "m"), u)
+        if args.si:
+            si_units_dir.mkdir(parents=True, exist_ok=True)
+            for u in si_units:
+                write_json(project_root / unit_json_relpath(u["unit_id"], "s"), u)
+
+        units: list[dict[str, Any]] = []
+        email_path = units_dir / "000_email.json"
+        preserved_email: dict[str, Any] | None = None
+        if email_path.is_file():
+            try:
+                existing_email = json.loads(email_path.read_text(encoding="utf-8"))
+            except Exception:
+                existing_email = None
+            if _is_authored_email_unit(existing_email, incoming_email_sha):
+                preserved_email = existing_email
+
+        if preserved_email is not None:
+            if preserved_email.get("unit_id") == "u-000-email" and preserved_email.get("section") == "email":
+                email_unit = preserved_email
+            else:
+                email_unit = build_email_unit(src, preserved_email["content"]["response_en"])
+                email_unit["content"] = {**email_unit["content"], **preserved_email["content"]}
+            print("REUSE (authored email): 000_email.json")
+        else:
+            email_unit = build_email_unit(src, email_text)
+            write_json(email_path, email_unit)
+        units.append(email_unit)
+
+        order = 1
+        for row in rows:
+            safe_reviewer = row.reviewer.replace(" ", "").replace("#", "")
+            num = f"{int(row.number):02d}" if row.number.isdigit() else row.number
+            fname = f"{order:03d}_{safe_reviewer}_{row.section}_{num}.json"
+            unit_path = units_dir / fname
+            fingerprint = comment_fingerprint(row.reviewer, row.section, row.number, row.comment_en)
+            unit = build_comment_unit(order, row, src, manuscript_units, si_units)
+            unit["source"] = {**src, "reviewer_comment_fingerprint": fingerprint}
+            previous = reuse_by_fingerprint.get(fingerprint)
+            if previous is not None:
+                unit["content"] = previous.get("content", unit["content"])
+                unit["status"] = previous.get("status", unit["status"])
+                print(f"REUSE (fingerprint match): {fname}")
+            write_json(unit_path, unit)
+            units.append(unit)
+            order += 1
+
+        index_data = build_index(units)
+        write_json(project_root / "index.json", index_data)
+
+        project_state = {
+            "skill": "reviewer-response-sci",
+            "project_title": args.title,
+            "generated_at": date.today().isoformat(),
+            "incoming_email_sha256": incoming_email_sha,
+            "input_identity": input_identity,
+            "counts": {
+                "total_units": len(units),
+                "comment_units": len(units) - 1,
+                "manuscript_units": len(manuscript_units),
+                "si_units": len(si_units),
+            },
+            "paths": {
+                "units_dir": str(units_dir.resolve()),
+                "manuscript_units_dir": str(manuscript_units_dir.resolve()),
+                "si_units_dir": str(si_units_dir.resolve()),
+                "index_json": str((project_root / "index.json").resolve()),
+                "output_html": str(out_html.resolve()),
+            },
+        }
+        write_json(project_root / "project_state.json", project_state)
+
+        edit_plan_path = project_root / "manuscript_edit_plan.md"
+        if not edit_plan_path.exists():
+            plan_lines = [
+                "# Manuscript Edit Plan\n",
+                "\n",
+                "| unit_id | reviewer | section | comment# | target_doc | section_heading | para_index | Word Find key sentence | revised text to insert |\n",
+                "|---------|----------|---------|----------|------------|-----------------|------------|------------------------|------------------------|\n",
+            ]
+            for u in units:
+                if u.get("section") == "email":
+                    continue
+                uid = u["unit_id"]
+                reviewer = u.get("reviewer", "")
+                section = u.get("section", "")
+                cnum = u.get("comment_number", "")
+                aloc = u.get("content", {}).get("atomic_location", {})
+                heading = aloc.get("manuscript_heading_context") or aloc.get("si_heading_context") or "N/A"
+                para_idx = str(aloc.get("manuscript_paragraph_index", aloc.get("si_paragraph_index", "N/A")))
+                key_sent = aloc.get("manuscript_sentence_text") or "N/A"
+                key_sent = " ".join(str(key_sent).split())[:80]
+                target_doc = "SI" if aloc.get("si_unit_id") and not aloc.get("manuscript_unit_id") else "manuscript"
+                plan_lines.append(
+                    f"| {uid} | {reviewer} | {section} | {cnum} | {target_doc} | {heading} | {para_idx} | {key_sent} | [PENDING Step 7] |\n"
+                )
+            edit_plan_path.write_text("".join(plan_lines), encoding="utf-8")
+            print(f"WROTE edit plan skeleton: {edit_plan_path} ({len(plan_lines) - 4} comment rows)")
+        else:
+            print(f"SKIP edit plan (already exists): {edit_plan_path}")
+
+        user_exceptions = {
+            u["unit_id"]: get_valid_unit_exceptions(u, ledger=ledger)
+            for u in units
+            if u.get("section") != "email"
+        }
+        html = render_html(
+            project_title=args.title,
+            index_data=index_data,
+            units=units,
+            user_exceptions=user_exceptions,
+        )
+        out_html.parent.mkdir(parents=True, exist_ok=True)
+        tmp_html = out_html.parent / f".{out_html.name}.{os.getpid()}.tmp"
+        try:
+            tmp_html.write_text(html, encoding="utf-8")
+            os.replace(tmp_html, out_html)
+        except Exception:
+            try:
+                if tmp_html.exists():
+                    tmp_html.unlink()
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        print(f"BUILD WRITE ERROR: {exc}", file=sys.stderr)
+        return 2
 
     print(f"WROTE project_state: {project_root / 'project_state.json'}")
     print(f"WROTE index: {project_root / 'index.json'}")

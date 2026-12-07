@@ -53,6 +53,9 @@ def parse_list(flag: str, argv) -> list:
 
 def main():
     argv = sys.argv[1:]
+    if "-h" in argv or "--help" in argv:
+        print((__doc__ or "").strip())
+        return 0
     root = Path(argv[0]).expanduser() if argv and not argv[0].startswith("--") else Path.cwd()
     cli_tools = parse_list("--cli", argv)
     py_mods = parse_list("--py", argv)
@@ -138,20 +141,21 @@ def _install_gate_hook() -> None:
             print("修复:安装完整技能仓库(含 skills/_shared/)或手动补齐该目录。")
 
         # 各命令一律指向本技能 scripts/ 的 vendored 副本,即使上面安装器缺失也照常可用。
+        py_exec = sys.executable or "python3"
         signoff = here / "structure_signoff_gate.py"
         if signoff.is_file():
-            print(f'SIGNOFF_CMD: python "{signoff}" confirm --root <project_root> --note "<用户确认原话>"')
+            print(f'SIGNOFF_CMD: "{py_exec}" "{signoff}" confirm --root <project_root> --note "<用户确认原话>"')
         else:
             print("⚠️ 缺少 scripts/structure_signoff_gate.py(vendored 副本),对应功能不可用;跑 python3 _shared/sync_vendored.py --sync 或重新安装完整技能包")
         journal = here / "session_journal.py"
         if journal.is_file():
-            print(f'RESUME_CMD: python "{journal}" resume --root <project_root>')
-            print(f'LOG_CMD: python "{journal}" log --root <project_root> --note "<用户临时要求原话>"')
+            print(f'RESUME_CMD: "{py_exec}" "{journal}" resume --root <project_root>')
+            print(f'LOG_CMD: "{py_exec}" "{journal}" log --root <project_root> --note "<用户临时要求原话>"')
         else:
             print("⚠️ 缺少 scripts/session_journal.py(vendored 副本),对应功能不可用;跑 python3 _shared/sync_vendored.py --sync 或重新安装完整技能包")
         citation_check = here / "citation_claim_check.py"
         if citation_check.is_file():
-            print(f'CITATION_CHECK_CMD: python "{citation_check}" --root <project_root>')
+            print(f'CITATION_CHECK_CMD: "{py_exec}" "{citation_check}" --root <project_root>')
         else:
             print("⚠️ 缺少 scripts/citation_claim_check.py(vendored 副本),对应功能不可用;跑 python3 _shared/sync_vendored.py --sync 或重新安装完整技能包")
         # references/ 虽在 /init 时拷进项目(SKILL.md §1 第 5 步强制拷),但子代理/

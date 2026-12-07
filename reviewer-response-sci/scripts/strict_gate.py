@@ -6,26 +6,47 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
+from typing import Any
 
-from unit_glob import load_units
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
-from build_full_package import (
+from build_full_package import (  # noqa: E402
     ABSENT_SENTINEL,
     collect_comment_pairs,
     comment_fingerprint,
     comments_semantic_sha256,
     docx_semantic_sha256,
-    extract_email,
+    extract_semantic_email,
     read_docx_text_from_bytes,
     sha256_hex,
+)
+from rebuttal_rules import (  # noqa: E402
+    NO_CHANGE_WORDS,
+    configure_utf8_stdio,
+    has_valid_user_confirmation,
+    is_no_change_text,
+    is_pure_rebuttal_no_change,
+    is_rebuttal_strategy,
+    load_user_confirmations,
+    normalize_text,
+    resolve_cross_ref_target,
 )
 
 
 REQUIRED_UNIT_KEYS = ["unit_id", "order", "reviewer", "section", "comment_number", "title", "source", "links", "content", "status"]
 REQUIRED_CONTENT_KEYS = ["reviewer_comment_zh", "reviewer_comment_en", "response_en", "atomic_location", "revised_excerpt_en", "notes_core_zh", "notes_support_zh", "evidence"]
 REQUIRED_LINK_KEYS = ["anchors", "manuscript_unit_ids", "si_unit_ids"]
-PLACEHOLDERS = {"", "none", "n/a", "无", "not provided by user", "[ai_fill_required] response to reviewer in english.", "[ai_fill_required] revised manuscript/si text in english."}
+PLACEHOLDERS = {"", "not provided by user", "[ai_fill_required] response to reviewer in english.", "[ai_fill_required] revised manuscript/si text in english."}
+
+
+_DEFERRED_NOTICE = (
+    " (contains 'Not provided by user'; requires explicit user verification and interactive ledger record)"
+)
+_MANUAL_NOTICE = "; manual confirmation must be recorded interactively in ledger"
 
 
 def _norm(s: object) -> str:
@@ -34,15 +55,84 @@ def _norm(s: object) -> str:
     return str(s).strip().lower()
 
 
-def _is_placeholder_text(v: object) -> bool:
+def _is_not_provided_text(v: object) -> bool:
+    return _norm(v) == "not provided by user"
+
+
+def _deferred_notice(v: object, *, confirmed_deferred: bool) -> str:
+    if not confirmed_deferred and _is_not_provided_text(v):
+        return _DEFERRED_NOTICE
+    return ""
+
+
+def _is_explicit_ai_placeholder(v: object) -> bool:
     n = _norm(v)
-    if n in PLACEHOLDERS:
-        return True
     return ("待ai" in n) or ("ai_fill_required" in n)
 
 
-def read_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8"))
+def _is_placeholder_text(v: object, *, allow_not_provided: bool = False) -> bool:
+    n = _norm(v)
+    if allow_not_provided and n == "not provided by user":
+        return False
+    if n in PLACEHOLDERS:
+        return True
+    return _is_explicit_ai_placeholder(n)
+
+
+def _read_json_dict(path: Path, label: str, errors: list[str]) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        errors.append(f"Invalid JSON in {label} ({path}): {exc}")
+        return None
+    if not isinstance(data, dict):
+        errors.append(f"Invalid JSON in {label} ({path}): top-level must be object")
+        return None
+    return data
+
+
+def _load_units_with_paths(units_dir: Path, errors: list[str]) -> list[tuple[Path, dict[str, Any]]]:
+    units: list[tuple[Path, dict[str, Any]]] = []
+    try:
+        files = sorted(units_dir.glob("*.json"))
+    except OSError as exc:
+        errors.append(f"Unable to read units directory ({units_dir}): {exc}")
+        return units
+    for p in files:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"Invalid JSON in unit {p}: {exc}")
+            continue
+        if not isinstance(data, dict):
+            errors.append(f"Invalid JSON in unit {p}: top-level must be object")
+            continue
+        if "unit_id" not in data:
+            sys.stderr.write(
+                f"[strict_gate] skip non-unit json {p.name} "
+                f"(no 'unit_id'; not a reviewer-response unit)\n"
+            )
+            continue
+        units.append((p, data))
+    return units
+
+
+def _load_units_strict(units_dir: Path, errors: list[str]) -> list[dict[str, Any]]:
+    return [data for _, data in _load_units_with_paths(units_dir, errors)]
+
+
+def _load_source_units_strict(source_dir: Path, label: str, errors: list[str]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    try:
+        files = sorted(source_dir.glob("*.json"))
+    except OSError as exc:
+        errors.append(f"Unable to read {label} directory ({source_dir}): {exc}")
+        return out
+    for p in files:
+        item = _read_json_dict(p, f"{label} unit", errors)
+        if item is not None:
+            out.append(item)
+    return out
 
 
 _FINGERPRINT_RE = re.compile(r"^sha256:v1:[0-9a-f]{64}$")
@@ -100,7 +190,7 @@ def _verify_input_identity(state: dict, units: list[dict], errors: list[str]) ->
         try:
             comments_text = read_docx_text_from_bytes(comments_bytes)
             rows = collect_comment_pairs(comments_text)
-            current = comments_semantic_sha256(rows, extract_email(comments_text))
+            current = comments_semantic_sha256(rows, extract_semantic_email(comments_text))
         except Exception as exc:
             _bad(f"comments source unparsable: {exc.__class__.__name__}")
         else:
@@ -135,14 +225,16 @@ def _verify_input_identity(state: dict, units: list[dict], errors: list[str]) ->
     stored_fingerprints: list[str] = []
     for u in comment_units:
         uid = u.get("unit_id", "<unknown>")
-        stored = u.get("source", {}).get("reviewer_comment_fingerprint")
+        src_obj = u.get("source")
+        stored = src_obj.get("reviewer_comment_fingerprint") if isinstance(src_obj, dict) else None
         if not (isinstance(stored, str) and _FINGERPRINT_RE.match(stored)):
             errors.append(f"unit fingerprint error: {uid} missing/invalid reviewer_comment_fingerprint")
             continue
+        content_obj = u.get("content") if isinstance(u.get("content"), dict) else {}
         recomputed = comment_fingerprint(
             str(u.get("reviewer", "")), str(u.get("section", "")),
             str(u.get("comment_number", "")),
-            str(u.get("content", {}).get("reviewer_comment_en", "")),
+            str(content_obj.get("reviewer_comment_en", "")),
         )
         if recomputed != stored:
             errors.append(
@@ -160,6 +252,7 @@ def _verify_input_identity(state: dict, units: list[dict], errors: list[str]) ->
 
 
 def main() -> int:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Strict gate for reviewer-response atomic project")
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--require-links", action="store_true", help="Fail if a comment unit has no manuscript/si links")
@@ -175,9 +268,15 @@ def main() -> int:
     m_dir = root / "manuscript_units"
     s_dir = root / "si_units"
 
-    for p in [state_p, index_p, units_dir, m_dir]:
-        if not p.exists():
-            errors.append(f"Missing required path: {p}")
+    if not root.exists() or not root.is_dir():
+        errors.append(f"Missing required project root directory: {root}")
+    for p, is_dir in [(state_p, False), (index_p, False), (units_dir, True), (m_dir, True)]:
+        if is_dir:
+            if not p.exists() or not p.is_dir():
+                errors.append(f"Missing required path: {p}")
+        else:
+            if not p.exists() or not p.is_file():
+                errors.append(f"Missing required path: {p}")
 
     if errors:
         print("STRICT_GATE: FAIL")
@@ -185,9 +284,20 @@ def main() -> int:
             print(f"- {e}")
         return 1
 
-    state = read_json(state_p)
-    index_data = read_json(index_p)
-    units = load_units(units_dir)
+    state = _read_json_dict(state_p, "project_state.json", errors)
+    index_data = _read_json_dict(index_p, "index.json", errors)
+    ledger, ledger_err = load_user_confirmations(root)
+    if ledger_err is not None:
+        errors.append(ledger_err)
+    unit_entries = _load_units_with_paths(units_dir, errors)
+    units = [data for _, data in unit_entries]
+
+    if state is None or index_data is None:
+        print("STRICT_GATE: FAIL")
+        for e in errors:
+            print(f"- {e}")
+        return 1
+
     unit_map = {u.get("unit_id", ""): u for u in units}
 
     # round22：先核当前源文件与身份绑定（raw/semantic/topology/fingerprint）
@@ -195,31 +305,56 @@ def main() -> int:
 
     # Basic key checks
     for u in units:
+        uid = u.get("unit_id", "<unknown>")
         for k in REQUIRED_UNIT_KEYS:
             if k not in u:
-                errors.append(f"Unit {u.get('unit_id','<unknown>')} missing key: {k}")
-        content = u.get("content", {})
-        for k in REQUIRED_CONTENT_KEYS:
-            if k not in content:
-                errors.append(f"Unit {u.get('unit_id')} content missing key: {k}")
-        links = u.get("links", {})
-        for k in REQUIRED_LINK_KEYS:
-            if k not in links:
-                errors.append(f"Unit {u.get('unit_id')} links missing key: {k}")
+                errors.append(f"Unit {uid} missing key: {k}")
+        content = u.get("content")
+        if not isinstance(content, dict):
+            errors.append(f"Unit {uid} content must be object")
+        else:
+            for k in REQUIRED_CONTENT_KEYS:
+                if k not in content:
+                    errors.append(f"Unit {uid} content missing key: {k}")
+        links = u.get("links")
+        if not isinstance(links, dict):
+            errors.append(f"Unit {uid} links must be object")
+        else:
+            for k in REQUIRED_LINK_KEYS:
+                if k not in links:
+                    errors.append(f"Unit {uid} links missing key: {k}")
 
     # Count checks
-    expected_total = state.get("counts", {}).get("total_units")
+    counts_obj = state.get("counts")
+    expected_total = counts_obj.get("total_units") if isinstance(counts_obj, dict) else None
     if expected_total is not None and expected_total != len(units):
         errors.append(f"total_units mismatch: state={expected_total}, actual={len(units)}")
 
     # TOC leaf count vs comment unit count
-    leaf_ids = []
-    for rv in index_data.get("toc", {}).get("reviewers", []):
-        for sec in rv.get("sections", []):
-            for item in sec.get("items", []):
-                leaf_ids.append(item.get("unit_id"))
+    leaf_ids: list[Any] = []
+    toc_obj = index_data.get("toc")
+    reviewers_list = toc_obj.get("reviewers", []) if isinstance(toc_obj, dict) else []
+    if isinstance(reviewers_list, list):
+        for rv in reviewers_list:
+            if not isinstance(rv, dict):
+                continue
+            for sec in rv.get("sections", []) if isinstance(rv.get("sections"), list) else []:
+                if not isinstance(sec, dict):
+                    continue
+                for item in sec.get("items", []) if isinstance(sec.get("items"), list) else []:
+                    if isinstance(item, dict):
+                        leaf_ids.append(item.get("unit_id"))
 
-    comment_units = [u for u in units if u.get("section") != "email"]
+    comment_entries = [(p, u) for p, u in unit_entries if u.get("section") != "email"]
+    comment_units = [u for _, u in comment_entries]
+    valid_unit_ids: set[str] = set()
+    for p, u in comment_entries:
+        if p.stem:
+            valid_unit_ids.add(p.stem)
+        raw_uid = u.get("unit_id")
+        if isinstance(raw_uid, str) and raw_uid.strip():
+            valid_unit_ids.add(raw_uid.strip())
+
     if len(leaf_ids) != len(comment_units):
         errors.append(f"TOC leaf count mismatch: toc={len(leaf_ids)}, comment_units={len(comment_units)}")
 
@@ -227,15 +362,14 @@ def main() -> int:
         if uid not in unit_map:
             errors.append(f"TOC references missing unit_id: {uid}")
 
-    m_units_all = [read_json(p) for p in sorted(m_dir.glob("*.json"))]
-    s_units_all = [read_json(p) for p in sorted(s_dir.glob("*.json"))] if s_dir.exists() else []
+    m_units_all = _load_source_units_strict(m_dir, "manuscript", errors)
+    s_units_all = _load_source_units_strict(s_dir, "si", errors) if s_dir.exists() and s_dir.is_dir() else []
     m_ids = {u.get("unit_id") for u in m_units_all}
     s_ids = {u.get("unit_id") for u in s_units_all}
 
     # Source atomic-unit structure checks (manuscript/SI)
     def _check_source_units(units_all: list[dict], label: str) -> None:
         section_like_count = 0
-        caption_count = 0
         for u in units_all:
             for key in ["unit_id", "paragraph_index", "text", "unit_type", "section_unit_id"]:
                 if key not in u:
@@ -243,80 +377,164 @@ def main() -> int:
             utype = u.get("unit_type")
             if utype in {"section_block", "section_heading"}:
                 section_like_count += 1
-            if utype == "figure_caption":
-                caption_count += 1
         if not units_all:
             errors.append(f"{label} units are empty")
             return
         if section_like_count == 0 and label == "manuscript":
             errors.append(f"{label} has no section-level units (section_block/section_heading)")
-        # Caption may be zero when document has no figures; do not hard-fail on caption_count == 0.
 
     _check_source_units(m_units_all, "manuscript")
     if s_units_all:
         _check_source_units(s_units_all, "si")
 
-    # Link validity
-    for u in comment_units:
-        links = u.get("links", {})
+    # Link validity & substantive checks
+    for unit_path, u in comment_entries:
+        uid = u.get("unit_id", "<unknown>")
+        links = u.get("links") if isinstance(u.get("links"), dict) else {}
         m_links = links.get("manuscript_unit_ids", [])
         s_links = links.get("si_unit_ids", [])
-        content = u.get("content", {})
-        status = u.get("status", {})
+        if not isinstance(m_links, list):
+            errors.append(f"Unit {uid} links.manuscript_unit_ids must be list")
+            m_links = []
+        if not isinstance(s_links, list):
+            errors.append(f"Unit {uid} links.si_unit_ids must be list")
+            s_links = []
+
+        content = u.get("content")
+        if not isinstance(content, dict):
+            continue
+        status = u.get("status") if isinstance(u.get("status"), dict) else {}
 
         for mid in m_links:
             if mid not in m_ids:
-                errors.append(f"Unit {u.get('unit_id')} links unknown manuscript unit: {mid}")
+                errors.append(f"Unit {uid} links unknown manuscript unit: {mid}")
         for sid in s_links:
             if sid and sid not in s_ids:
-                errors.append(f"Unit {u.get('unit_id')} links unknown si unit: {sid}")
+                errors.append(f"Unit {uid} links unknown si unit: {sid}")
 
         if args.require_links and not (m_links or s_links):
-            errors.append(f"Unit {u.get('unit_id')} has no manuscript/si links")
+            errors.append(f"Unit {uid} has no manuscript/si links")
 
         # Substantive-quality checks
-        response_en = _norm(content.get("response_en"))
-        revised_en = _norm(content.get("revised_excerpt_en"))
-        original_en = _norm(content.get("original_excerpt_en"))
+        response_en_val = content.get("response_en")
+        revised_en_val = content.get("revised_excerpt_en")
+        revised_zh_val = content.get("revised_excerpt_zh")
+        original_en_val = content.get("original_excerpt_en")
+
+        revised_en_norm = normalize_text(revised_en_val)
+        original_en_norm = normalize_text(original_en_val)
         excerpt_state = _norm(status.get("excerpt_state"))
 
-        if not args.allow_placeholder and _is_placeholder_text(response_en):
-            errors.append(f"Unit {u.get('unit_id')} response_en is placeholder/empty")
-
-        if not args.allow_placeholder and _is_placeholder_text(revised_en):
-            errors.append(f"Unit {u.get('unit_id')} revised_excerpt_en is placeholder/empty")
+        strategy = content.get("strategy")
+        is_rebuttal = is_rebuttal_strategy(strategy)
+        en_nc = is_no_change_text(revised_en_val)
+        zh_nc = is_no_change_text(revised_zh_val)
+        pure_rebuttal_nc = is_pure_rebuttal_no_change(content)
+        _, xref_status = resolve_cross_ref_target(
+            u,
+            comment_units,
+            valid_unit_ids=valid_unit_ids,
+            self_aliases={unit_path.stem},
+            require_atomic_location=True,
+            require_modification_landing=False,
+            ledger=ledger,
+        )
+        valid_xref = xref_status == "ok"
+        if xref_status not in {"empty", "ok"}:
+            errors.append(f"Unit {uid} invalid cross_ref ({xref_status})")
+        confirmed_deferred = has_valid_user_confirmation(u, "deferred", ledger=ledger)
+        confirmed_manual = has_valid_user_confirmation(u, "manual", ledger=ledger)
 
         if not args.allow_placeholder:
+            if _is_placeholder_text(response_en_val, allow_not_provided=confirmed_deferred):
+                hint = _deferred_notice(response_en_val, confirmed_deferred=confirmed_deferred)
+                errors.append(f"Unit {uid} response_en is placeholder/empty{hint}")
+
+            if valid_xref:
+                if _is_explicit_ai_placeholder(revised_en_val):
+                    errors.append(f"Unit {uid} revised_excerpt_en is placeholder/empty")
+            else:
+                if not en_nc and _is_placeholder_text(revised_en_val, allow_not_provided=confirmed_deferred):
+                    hint = _deferred_notice(revised_en_val, confirmed_deferred=confirmed_deferred)
+                    errors.append(f"Unit {uid} revised_excerpt_en is placeholder/empty{hint}")
+                elif en_nc and not is_rebuttal:
+                    errors.append(
+                        f"Unit {uid} revised_excerpt_en is no-change but strategy is {strategy!r} "
+                        f"(only exact rebuttal strategies allowed)"
+                    )
+
             ai_fields = [
                 ("reviewer_comment_zh", content.get("reviewer_comment_zh")),
                 ("reviewer_intent_zh", content.get("reviewer_intent_zh")),
                 ("response_zh", content.get("response_zh")),
-                ("revised_excerpt_zh", content.get("revised_excerpt_zh")),
             ]
             for field_name, value in ai_fields:
-                if _is_placeholder_text(value):
-                    errors.append(f"Unit {u.get('unit_id')} {field_name} is placeholder/empty")
+                if _is_placeholder_text(value, allow_not_provided=confirmed_deferred):
+                    hint = _deferred_notice(value, confirmed_deferred=confirmed_deferred)
+                    errors.append(f"Unit {uid} {field_name} is placeholder/empty{hint}")
+
+            if valid_xref:
+                if _is_explicit_ai_placeholder(revised_zh_val):
+                    errors.append(f"Unit {uid} revised_excerpt_zh is placeholder/empty")
+            else:
+                if not zh_nc and _is_placeholder_text(revised_zh_val, allow_not_provided=confirmed_deferred):
+                    hint = _deferred_notice(revised_zh_val, confirmed_deferred=confirmed_deferred)
+                    errors.append(f"Unit {uid} revised_excerpt_zh is placeholder/empty{hint}")
+                elif zh_nc and not is_rebuttal:
+                    errors.append(
+                        f"Unit {uid} revised_excerpt_zh is no-change but strategy is {strategy!r} "
+                        f"(only exact rebuttal strategies allowed)"
+                    )
+
+                if en_nc != zh_nc:
+                    errors.append(
+                        f"Unit {uid} asymmetric no-change excerpts (revised_excerpt_en vs revised_excerpt_zh)"
+                    )
 
             notes_core = content.get("notes_core_zh", [])
             notes_support = content.get("notes_support_zh", [])
-            if not notes_core or any(_is_placeholder_text(x) for x in notes_core):
-                errors.append(f"Unit {u.get('unit_id')} notes_core_zh is placeholder/empty")
-            if not notes_support or any(_is_placeholder_text(x) for x in notes_support):
-                errors.append(f"Unit {u.get('unit_id')} notes_support_zh is placeholder/empty")
+            if (
+                not isinstance(notes_core, list)
+                or not notes_core
+                or any(_is_placeholder_text(x, allow_not_provided=confirmed_deferred) for x in notes_core)
+            ):
+                has_np = isinstance(notes_core, list) and any(_is_not_provided_text(x) for x in notes_core)
+                hint = _DEFERRED_NOTICE if (not confirmed_deferred and has_np) else ""
+                errors.append(f"Unit {uid} notes_core_zh is placeholder/empty{hint}")
+            if (
+                not isinstance(notes_support, list)
+                or not notes_support
+                or any(_is_placeholder_text(x, allow_not_provided=confirmed_deferred) for x in notes_support)
+            ):
+                has_np = isinstance(notes_support, list) and any(_is_not_provided_text(x) for x in notes_support)
+                hint = _DEFERRED_NOTICE if (not confirmed_deferred and has_np) else ""
+                errors.append(f"Unit {uid} notes_support_zh is placeholder/empty{hint}")
 
-        if original_en not in PLACEHOLDERS and revised_en not in PLACEHOLDERS and revised_en == original_en:
-            errors.append(f"Unit {u.get('unit_id')} revised_excerpt_en is identical to original_excerpt_en")
+        all_placeholders_or_no_change = PLACEHOLDERS | NO_CHANGE_WORDS
+        if (
+            original_en_norm not in all_placeholders_or_no_change
+            and revised_en_norm not in all_placeholders_or_no_change
+            and revised_en_norm == original_en_norm
+        ):
+            errors.append(f"Unit {uid} revised_excerpt_en is identical to original_excerpt_en")
 
-        if excerpt_state == "needs_manual_revision" and not args.allow_placeholder:
-            errors.append(f"Unit {u.get('unit_id')} excerpt_state=needs_manual_revision (manual revision required)")
+        if excerpt_state == "needs_manual_revision" and not args.allow_placeholder and not confirmed_manual:
+            errors.append(
+                f"Unit {uid} excerpt_state=needs_manual_revision (manual revision required{_MANUAL_NOTICE})"
+            )
 
-        atomic_loc = content.get("atomic_location", {})
-        m_uid = _norm(atomic_loc.get("manuscript_unit_id"))
-        m_sent_idx = atomic_loc.get("manuscript_sentence_index")
-        if m_uid in {"", "none"}:
-            errors.append(f"Unit {u.get('unit_id')} missing atomic_location.manuscript_unit_id")
-        if m_sent_idx is None:
-            errors.append(f"Unit {u.get('unit_id')} missing atomic_location.manuscript_sentence_index")
+        atomic_loc = content.get("atomic_location")
+        if not isinstance(atomic_loc, dict):
+            errors.append(f"Unit {uid} invalid/missing atomic_location (must be object)")
+        else:
+            raw_m_uid = atomic_loc.get("manuscript_unit_id")
+            m_uid = _norm(raw_m_uid)
+            m_sent_idx = atomic_loc.get("manuscript_sentence_index")
+            if not (pure_rebuttal_nc or valid_xref or confirmed_manual):
+                if raw_m_uid is None or m_uid in {"", "none"}:
+                    errors.append(f"Unit {uid} missing atomic_location.manuscript_unit_id")
+                if m_sent_idx is None:
+                    errors.append(f"Unit {uid} missing atomic_location.manuscript_sentence_index")
 
     if errors:
         print("STRICT_GATE: FAIL")

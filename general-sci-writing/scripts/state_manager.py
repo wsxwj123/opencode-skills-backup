@@ -685,7 +685,7 @@ def parse_literature_matrix(payload):
         # Storyline section narrative/annotation fields (must not be confused
         # with section ids when the storyline JSON is parsed for embedded matrix)
         "key_claims", "key_arguments", "key_findings", "key_messages",
-        "key_contributions", "core_claims", "arguments", "claims",
+        "key_contributions", "core_claims", "arguments", "claims", "load_bearing_claims",
         "subsections", "sub_sections", "outline", "bullets", "bullet_points",
         "experiments", "methods_used", "datasets", "tables",
         "abbreviations", "authors", "affiliations", "tags", "labels",
@@ -2829,6 +2829,37 @@ def write_cycle(
                     "hint": "落盘被阻断：写作前必须 Read 上述 references。确认已读后在 finalize 命令追加 --refs-confirmed 重跑。"
                 }
                 print(json.dumps(msg, ensure_ascii=False, indent=2))
+                sys.exit(2)
+            # 承重引文核证硬拦截：与 section_gate / prewrite_gate 共用同一判据
+            from pathlib import Path as _Path
+            _script_dir = os.path.dirname(os.path.abspath(__file__))
+            if _script_dir not in sys.path:
+                sys.path.insert(0, _script_dir)
+            from section_gate import check_section_claim_evidence as _check_claim_ev
+            try:
+                _sl_data = json.loads(_Path(storyline_file).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError):
+                _sl_data = {}
+            _sl_sections = (
+                [s for s in _sl_data.get("sections", []) if isinstance(s, dict)]
+                if isinstance(_sl_data, dict) and isinstance(_sl_data.get("sections"), list)
+                else []
+            )
+            _root_dir = (
+                _Path(storyline_file).resolve().parent
+                if os.path.isabs(str(storyline_file))
+                else _Path.cwd().resolve()
+            )
+            _claim_res = _check_claim_ev(_root_dir, str(section), _sl_sections)
+            if not _claim_res.get("ok"):
+                _claim_msg = {
+                    "ok": False,
+                    "error": "claim_evidence_failed",
+                    "code": str(_claim_res.get("code") or "claim_evidence_blocked"),
+                    "section": section,
+                    "detail": str(_claim_res.get("message") or "承重引文核证未通过"),
+                }
+                print(json.dumps(_claim_msg, ensure_ascii=False, indent=2))
                 sys.exit(2)
             post = postwrite_state(
                 section=section,

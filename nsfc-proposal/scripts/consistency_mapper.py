@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,104 @@ def _ids(items: list[dict[str, Any]]) -> set[str]:
     return {x.get("id") for x in items if x.get("id")}
 
 
+def _as_id_set(val: Any) -> set[str]:
+    """兼容单字符串（旧 1:1 格式）与字符串列表/集合（新 1:N 格式）。"""
+    if not val:
+        return set()
+    if isinstance(val, str):
+        s = val.strip()
+        return {s} if s else set()
+    if isinstance(val, (list, tuple, set)):
+        return {x.strip() for x in val if isinstance(x, str) and x.strip()}
+    return set()
+
+
+_V12_TEXT_FIELDS = (
+    "statement",
+    "key_technique",
+    "name",
+    "title",
+    "description",
+    "technique",
+)
+
+_ROUTINE_TECH_RE_CI = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"western\s*blot(?:ting)?|immunoblot(?:ting)?"
+    r"|q?rt[- ]?q?pcr|qpcr|rt[- ]?pcr|pcr"
+    r"|facs|flow\s*cytometry"
+    r"|elisa|ihc|immunohistochemistry|immunofluorescence"
+    r"|h\s*&\s*e|he\s*staining"
+    r"|cck[- ]?8|mtt|tunel|edu|brdu|transwell"
+    r"|cell\s*culture"
+    r"|t[- ]?test|anova|mann[- ]?whitney|wilcoxon|chi[- ]?square|kaplan[- ]?meier"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+_ROUTINE_TECH_RE_CS = re.compile(
+    r"(?<![A-Za-z0-9])(?:WB|IF|HE|ICC)(?![A-Za-z0-9])"
+)
+
+_ROUTINE_TECH_CN_KEYWORDS = (
+    "免疫印迹",
+    "蛋白印迹",
+    "蛋白质印迹",
+    "流式",
+    "酶联免疫",
+    "免疫组化",
+    "免疫组织化学",
+    "免疫荧光",
+    "he染色",
+    "苏木精-伊红",
+    "苏木精伊红",
+    "masson染色",
+    "天狼星红染色",
+    "油红o染色",
+    "细胞培养",
+    "常规培养",
+    "划痕实验",
+    "克隆形成",
+    "平板克隆",
+    "常规统计",
+    "统计分析",
+    "统计学分析",
+    "方差分析",
+    "t检验",
+    "卡方检验",
+    "相关性分析",
+    "生存分析",
+)
+
+
+def _is_routine_technique_text(m: dict[str, Any]) -> bool:
+    parts: list[str] = []
+    for field in _V12_TEXT_FIELDS:
+        val = m.get(field)
+        if isinstance(val, str) and val.strip():
+            parts.append(val)
+        elif isinstance(val, (list, tuple)):
+            parts.extend(x for x in val if isinstance(x, str) and x.strip())
+    if not parts:
+        return False
+    combined = " ".join(parts)
+    if _ROUTINE_TECH_RE_CI.search(combined) or _ROUTINE_TECH_RE_CS.search(combined):
+        return True
+    lowered = combined.lower()
+    return any(kw in lowered for kw in _ROUTINE_TECH_CN_KEYWORDS)
+
+
+def _m_exempt_from_v12(m: dict[str, Any]) -> bool:
+    """判断方法 M 是否豁免 V-12（备选技术路线）强制检查。"""
+    if m.get("is_key_risk") is True:
+        return False
+    if m.get("is_key_risk") is False or m.get("is_routine") is True:
+        return True
+    if m.get("is_routine") is False:
+        return False
+    return _is_routine_technique_text(m)
+
+
 def _find_entity(cm: dict[str, Any], entity_id: str) -> tuple[str, dict[str, Any]] | None:
     for collection, items in cm.items():
         if not isinstance(items, list):
@@ -137,20 +236,39 @@ def _v02(cm: dict[str, Any]) -> bool:
     os = cm.get("objectives", [])
     rs = cm.get("research_contents", [])
     ks = cm.get("key_scientific_problems", [])
-    if not (len(hs) == len(os) == len(rs) == len(ks)):
+    if not hs and not os and not rs and not ks:
+        return True
+    if not (hs and os and rs and ks):
         return False
 
     o_ids = _ids(os)
     r_ids = _ids(rs)
     k_ids = _ids(ks)
+    if not (o_ids and r_ids and k_ids):
+        return False
+
+    covered_o: set[str] = set()
+    covered_r: set[str] = set()
+    covered_k: set[str] = set()
     for h in hs:
-        if h.get("mapped_to_objective") not in o_ids:
+        mo = _as_id_set(h.get("mapped_to_objective"))
+        mr = _as_id_set(h.get("mapped_to_rc"))
+        mk = _as_id_set(h.get("mapped_to_ksq"))
+        if not mo or not mo.issubset(o_ids):
             return False
-        if h.get("mapped_to_rc") not in r_ids:
+        if not mr or not mr.issubset(r_ids):
             return False
-        if h.get("mapped_to_ksq") not in k_ids:
+        if not mk or not mk.issubset(k_ids):
             return False
-    return True
+        covered_o.update(mo)
+        covered_r.update(mr)
+        covered_k.update(mk)
+
+    return (
+        o_ids.issubset(covered_o)
+        and r_ids.issubset(covered_r)
+        and k_ids.issubset(covered_k)
+    )
 
 
 def _v03(cm: dict[str, Any]) -> bool:
@@ -215,15 +333,31 @@ def _v10(cm: dict[str, Any]) -> bool:
         if sq not in sq_linked_h and sq not in sq_linked_k:
             return False
 
+    covered_o: set[str] = set()
+    covered_r: set[str] = set()
+    covered_k: set[str] = set()
     rc_ids_with_links = set()
     for h in cm.get("hypotheses", []):
-        if h.get("mapped_to_objective") not in o_ids:
+        mo = _as_id_set(h.get("mapped_to_objective"))
+        mr = _as_id_set(h.get("mapped_to_rc"))
+        mk = _as_id_set(h.get("mapped_to_ksq"))
+        if not mo or not mo.issubset(o_ids):
             return False
-        if h.get("mapped_to_rc") not in r_ids:
+        if not mr or not mr.issubset(r_ids):
             return False
-        if h.get("mapped_to_ksq") not in k_ids:
+        if not mk or not mk.issubset(k_ids):
             return False
-        rc_ids_with_links.add(h.get("mapped_to_rc"))
+        covered_o.update(mo)
+        covered_r.update(mr)
+        covered_k.update(mk)
+        rc_ids_with_links.update(mr)
+
+    if o_ids and not o_ids.issubset(covered_o):
+        return False
+    if r_ids and not r_ids.issubset(covered_r):
+        return False
+    if k_ids and not k_ids.issubset(covered_k):
+        return False
 
     for rc in cm.get("research_contents", []):
         ms = rc.get("mapped_to_method", []) or []
@@ -292,10 +426,12 @@ def _v11(cm: dict[str, Any]) -> bool:
 
 def _v12(cm: dict[str, Any]) -> bool:
     """V-12: 每个M须有非空alternative_plan（备选技术路线）。"""
-    return all(
-        bool((m.get("alternative_plan") or "").strip())
-        for m in cm.get("methodologies", [])
-    )
+    for m in cm.get("methodologies", []):
+        if _m_exempt_from_v12(m):
+            continue
+        if not (m.get("alternative_plan") or "").strip():
+            return False
+    return True
 
 
 def _entity_locators(cm: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -341,16 +477,29 @@ def _rule_locations(cm: dict[str, Any], rule_id: str) -> list[dict[str, Any]]:
             if sq not in h_linked or sq not in k_linked:
                 bad_ids.add(sq)
     elif rule_id == "V-02":
+        o_ids = _ids(cm.get("objectives", []))
+        r_ids = _ids(cm.get("research_contents", []))
+        k_ids = _ids(cm.get("key_scientific_problems", []))
+        covered_o: set[str] = set()
+        covered_r: set[str] = set()
+        covered_k: set[str] = set()
         for h in cm.get("hypotheses", []):
-            bad = False
-            if h.get("mapped_to_objective") not in _ids(cm.get("objectives", [])):
-                bad = True
-            if h.get("mapped_to_rc") not in _ids(cm.get("research_contents", [])):
-                bad = True
-            if h.get("mapped_to_ksq") not in _ids(cm.get("key_scientific_problems", [])):
-                bad = True
+            mo = _as_id_set(h.get("mapped_to_objective"))
+            mr = _as_id_set(h.get("mapped_to_rc"))
+            mk = _as_id_set(h.get("mapped_to_ksq"))
+            bad = (
+                (not mo or not mo.issubset(o_ids))
+                or (not mr or not mr.issubset(r_ids))
+                or (not mk or not mk.issubset(k_ids))
+            )
+            covered_o.update(mo & o_ids)
+            covered_r.update(mr & r_ids)
+            covered_k.update(mk & k_ids)
             if bad and h.get("id"):
                 bad_ids.add(h["id"])
+        bad_ids.update(o_ids - covered_o)
+        bad_ids.update(r_ids - covered_r)
+        bad_ids.update(k_ids - covered_k)
     elif rule_id == "V-03":
         for rc in cm.get("research_contents", []):
             if not (rc.get("mapped_to_method") or []):
@@ -425,6 +574,8 @@ def _rule_locations(cm: dict[str, Any], rule_id: str) -> list[dict[str, Any]]:
                     bad_ids.add(f["id"])
     elif rule_id == "V-12":
         for m in cm.get("methodologies", []):
+            if _m_exempt_from_v12(m):
+                continue
             if not (m.get("alternative_plan") or "").strip() and m.get("id"):
                 bad_ids.add(m["id"])
 

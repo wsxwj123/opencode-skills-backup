@@ -362,6 +362,113 @@
             color: #2f4038;
         }
 
+        /* 抢救修复专区: Rescue Roadmap & Remedy Matrix */
+        .rescue-roadmap,
+        .remedy-matrix {
+            margin-top: 12px;
+            border: 1px solid #c9d6cf;
+            border-radius: var(--radius-s);
+            background: #f7faf8;
+            padding: var(--space-4);
+        }
+
+        .rescue-roadmap {
+            border-left: 3px solid #2d6a4f;
+        }
+
+        .remedy-matrix {
+            border-left: 3px solid #1b4332;
+        }
+
+        .rescue-roadmap strong,
+        .remedy-matrix strong {
+            display: block;
+            margin-bottom: 6px;
+            font-size: 0.82rem;
+            font-family: var(--font-display);
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #2d6a4f;
+        }
+
+        .remedy-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.86rem;
+            margin-top: 6px;
+        }
+
+        .remedy-table th,
+        .remedy-table td {
+            border: 1px solid var(--line);
+            padding: 6px 10px;
+            text-align: left;
+        }
+
+        .remedy-table th {
+            background: #edf3f0;
+            font-family: var(--font-display);
+            font-weight: 600;
+            color: var(--text-strong);
+        }
+
+        /* 4 人专业评审团标签与 Type A / B / C 抢救分级徽章 */
+        .reviewer-badge,
+        .remedy-tag {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 9px;
+            border-radius: 999px;
+            font-family: var(--font-display);
+            font-size: 0.75rem;
+            font-weight: 600;
+            letter-spacing: 0.03em;
+            margin-right: 6px;
+            vertical-align: middle;
+        }
+
+        .reviewer-r1 {
+            background: #e9f1ee;
+            color: #214e3d;
+            border: 1px solid #bfd3ca;
+        }
+
+        .reviewer-r2 {
+            background: #f5ede9;
+            color: #6f2c2f;
+            border: 1px solid #dfc4c5;
+        }
+
+        .reviewer-r3 {
+            background: #ebf0f5;
+            color: #2a475e;
+            border: 1px solid #c2d1df;
+        }
+
+        .reviewer-r4 {
+            background: #f3edf7;
+            color: #4f2a68;
+            border: 1px solid #d5c1e3;
+        }
+
+        .remedy-type-a {
+            background: #eef5ee;
+            color: #2a5d34;
+            border: 1px solid #bfd8c3;
+        }
+
+        .remedy-type-b {
+            background: #faf3e4;
+            color: #7a5216;
+            border: 1px solid #e3cf9f;
+        }
+
+        .remedy-type-c {
+            background: #faebeb;
+            color: #7b2427;
+            border: 1px solid #e2b8b9;
+        }
+
         .tech-report-item {
             margin-bottom: 10px;
             border-left: 3px solid #596962;
@@ -599,16 +706,29 @@
 
     <section id="sec-7" class="critique-section">
         <h2>七、必须解决的核心问题</h2>
-        <p><em>以下问题均为关键缺陷，必须逐项响应并修正。</em></p>
+        <p><em>以下问题由 4 人专业评审团独立盲评并经事实核查汇总。每条核心缺陷按 Type A、Type B 与 Type C 标明抢救修复路径。</em></p>
         <ul class="critique-list">
-            <!-- 格式:
+            <!-- 格式 (含 4 人评审团归口标签与 Type A/B/C 抢救修复矩阵):
             <li>
-                <div class="critique-title">【问题X】问题标题</div>
-                <div class="critique-content"><strong>问题描述:</strong> 具体内容...</div>
-                <span class="evidence-anchor"><strong>证据锚点:</strong> 具体位置...</span>
-                <div class="root-cause"><strong>根源质询:</strong> 追问内容...</div>
-                <div class="response-strategy"><strong>作者应对方案:</strong> 改进方案...</div>
-            </li> 
+                <div class=critique-title>
+                    <span class="reviewer-badge reviewer-r1">R1 方法学与统计</span>
+                    <span class="remedy-tag remedy-type-c">Type C 硬实验缺口</span>
+                    【问题X】问题标题
+                </div>
+                <div class=critique-content><strong>问题描述:</strong> 具体内容...</div>
+                <span class=evidence-anchor><strong>证据锚点:</strong> 具体位置...</span>
+                <div class=root-cause><strong>根源质询:</strong> 追问内容...</div>
+                <div class=response-strategy><strong>作者应对方案:</strong> 改进方案...</div>
+                <div class=rescue-roadmap>
+                    <strong>抢救修复矩阵 (Type A / Type B / Type C Remedy Matrix):</strong>
+                    <div class=remedy-matrix>
+                        <table class=remedy-table>
+                            <thead><tr><th>缺陷类型</th><th>修复措施 (Remedy Matrix)</th><th>预期工作量与诚实红线</th></tr></thead>
+                            <tbody><tr><td>Type C</td><td>补齐关键对照或降级核心结论边界</td><td>高成本 (数周)；严禁杜撰实验或篡改数据</td></tr></tbody>
+                        </table>
+                    </div>
+                </div>
+            </li>
             -->
             {{CRITICAL_ISSUES_HTML}}
         </ul>
@@ -654,8 +774,8 @@
     </section>
 
     <section id="sec-13" class="critique-section">
-        <h2>十三、作者逐条回复审稿意见草案</h2>
-        <p><em>以下回复草案必须覆盖第七部分与第八部分的全部意见，确保真实投稿场景可逐条应答。</em></p>
+        <h2>十三、修回抢救指引与回复技能路由</h2>
+        <p><em>代作者撰写逐条回复并非审稿人职责，本节默认汇总 Type A / Type B / Type C 抢救修复优先级并指引调用 reviewer-response-sci 生成正式回复包。</em></p>
         <div class="deep-analysis rebuttal">
             {{REBUTTAL_DRAFT_HTML}}
         </div>
@@ -664,7 +784,7 @@
     <footer>
         <div>由严苛审稿人模拟器生成 • {{GENERATION_TIMESTAMP}}</div>
         <div class="ip-notice">知识产权声明：本报告由 Reviewer Simulator 审稿模拟技能生成。</div>
-        <div class="template-meta">模板版本：RS-1.2.0 | 构建日期：2026-03-08</div>
+        <div class="template-meta">模板版本：RS-1.3.0 | 构建日期：2026-11-30</div>
     </footer>
 </main>
 
@@ -705,44 +825,60 @@
         var titles = document.querySelectorAll('.critique-title');
         titles.forEach(function (t) {
             var text = normalize(t.textContent);
-            var m = text.match(/^【(问题|建议)(\d+)】/);
+            var m = text.match(/【(问题|建议)(\d+)】/);
             if (!m) return;
             var prefix = m[1] === '问题' ? 'issue-' : 'suggestion-';
             t.id = prefix + m[2];
         });
 
+        var refRe = /第(十三|十二|十一|十|九|八|七|六|五|四|三|二|一)部分|问题\s*(\d+)|建议\s*(\d+)/g;
         var anchors = document.querySelectorAll('.evidence-anchor');
         anchors.forEach(function (el) {
-            var raw = normalize(el.textContent);
-            if (!raw) return;
-            var text = raw.replace(/^证据锚点\s*[:：]?\s*/, '');
-            var tokens = text.split(/[，,；;、]/).map(function (x) { return normalize(x); }).filter(Boolean);
-            if (!tokens.length) return;
-
-            el.innerHTML = '';
-            tokens.forEach(function (token, idx) {
-                var link = null;
-                var sec = token.match(/^第(一|二|三|四|五|六|七|八|九|十|十一|十二)部分/);
-                var issue = token.match(/问题\s*(\d+)/);
-                var sug = token.match(/建议\s*(\d+)/);
-                if (sec && SECTION_MAP[sec[1]]) link = '#' + SECTION_MAP[sec[1]];
-                else if (issue) link = '#issue-' + issue[1];
-                else if (sug) link = '#suggestion-' + sug[1];
-
-                if (link) {
-                    var a = document.createElement('a');
-                    a.href = link;
-                    a.className = 'evidence-link';
-                    a.textContent = token;
-                    el.appendChild(a);
-                } else {
-                    var span = document.createElement('span');
-                    span.textContent = token;
-                    el.appendChild(span);
+            var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+            var textNodes = [];
+            var node;
+            while ((node = walker.nextNode())) {
+                if (node.parentNode && node.parentNode.closest && node.parentNode.closest('a')) {
+                    continue;
                 }
-                if (idx < tokens.length - 1) {
-                    el.appendChild(document.createTextNode(' '));
+                textNodes.push(node);
+            }
+            textNodes.forEach(function (textNode) {
+                var raw = textNode.nodeValue || '';
+                refRe.lastIndex = 0;
+                if (!refRe.test(raw)) return;
+                refRe.lastIndex = 0;
+
+                var frag = document.createDocumentFragment();
+                var lastIdx = 0;
+                var match;
+                while ((match = refRe.exec(raw)) !== null) {
+                    if (match.index > lastIdx) {
+                        frag.appendChild(document.createTextNode(raw.slice(lastIdx, match.index)));
+                    }
+                    var link = null;
+                    if (match[1] && SECTION_MAP[match[1]]) {
+                        link = '#' + SECTION_MAP[match[1]];
+                    } else if (match[2]) {
+                        link = '#issue-' + match[2];
+                    } else if (match[3]) {
+                        link = '#suggestion-' + match[3];
+                    }
+                    if (link) {
+                        var a = document.createElement('a');
+                        a.href = link;
+                        a.className = 'evidence-link';
+                        a.textContent = match[0];
+                        frag.appendChild(a);
+                    } else {
+                        frag.appendChild(document.createTextNode(match[0]));
+                    }
+                    lastIdx = match.index + match[0].length;
                 }
+                if (lastIdx < raw.length) {
+                    frag.appendChild(document.createTextNode(raw.slice(lastIdx)));
+                }
+                textNode.parentNode.replaceChild(frag, textNode);
             });
         });
     }

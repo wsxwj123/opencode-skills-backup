@@ -96,8 +96,26 @@ def resolve_credentials(cli_lib_id: Optional[str], cli_api_key: Optional[str]) -
 # Connection
 # ─────────────────────────────────────────────
 
+def _sanitize_no_proxy_env() -> None:
+    """Strip IPv6 loopback entries (::1 / [::1]) from NO_PROXY and no_proxy.
+
+    In Clash/proxy environments, NO_PROXY/no_proxy often include '[::1]';
+    pyzotero's underlying httpx.Client misparses ':1]' as a port and raises
+    httpx.InvalidURL: Invalid port: ':1]'.
+    """
+    for var in ("NO_PROXY", "no_proxy"):
+        raw = os.environ.get(var)
+        if raw is None:
+            continue
+        entries = [e.strip() for e in raw.split(",") if e.strip()]
+        cleaned = [e for e in entries if e not in ("::1", "[::1]")]
+        if cleaned != entries:
+            os.environ[var] = ",".join(cleaned) if cleaned else "localhost,127.0.0.1"
+
+
 def connect(lib_id: str, api_key: str):
     """Create and return a Zotero Web API connection."""
+    _sanitize_no_proxy_env()
     try:
         from pyzotero import zotero as _zotero
     except ImportError:
