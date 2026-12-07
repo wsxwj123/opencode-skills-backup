@@ -82,8 +82,10 @@ def strip_md_inline(text: str) -> str:
 
 def _read_text_rows(path: Path) -> list[dict[str, Any]]:
     try:
-        # 严格按 UTF-8 解码并去掉 BOM；解不出就报错，不用替换符凑出内容，也不猜其他编码
-        raw = path.read_text(encoding="utf-8-sig")
+        # 严格按 UTF-8 解码并剥离首部 BOM，非 UTF-8 编码直接报错退出
+        raw = path.read_text(encoding="utf-8")
+        if raw.startswith("\ufeff"):
+            raw = raw[1:]
     except UnicodeDecodeError as exc:
         print(
             f"错误：文件 {path} 不是 UTF-8 编码，无法读取（{exc}）。"
