@@ -67,14 +67,14 @@ DASH_PATTERN = (
     "删除——，改写为完整句子或分号连接",
 )
 
-# B2：scare quotes（引号包裹非术语短语暗示新概念/反讽）
-# 策略：检测"X"或'X'中X为2-8个字、全为中文（非英文字母缩写/固化术语的典型长度），
-# 且引号前无"即"/"称为"/"叫做"（术语首次定义标记），排除数字/年份。
-# 注意：启发式，存在误报可能，仅检测最明显的情形。
+# B2：scare quotes（引号包裹非术语短语暗示新概念或反讽）
+# 使用纯 ASCII 码点转义常量定义中文弯引号，防止编辑期被意外替换为半角引号。
+_CN_LQUOTE = "\u201c"
+_CN_RQUOTE = "\u201d"
 SCARE_QUOTE_PATTERN = (
-    r'(?<!即)(?<!称为)(?<!叫做)["""][一-鿿]{2,8}["""]',
+    rf'(?<!即)(?<!称为)(?<!叫做)(?:"[\u4e00-\u9fff]{{2,8}}"|{_CN_LQUOTE}[\u4e00-\u9fff]{{2,8}}{_CN_RQUOTE})',
     "scare_quotes",
-    "直接使用术语，或用'X（英文Y）'格式首次定义；引号暗示反讽时改用直陈句",
+    "直接使用术语，或用 X（英文 Y）格式首次定义，反讽表达请改用直陈句",
 )
 
 # B3：解释性冒号（"概念：解释"装饰句式）
@@ -104,23 +104,39 @@ REVIEW_LABEL_PREFIXES = frozenset(
     }
 )
 
-# 明确原文回引语境短语（用于豁免 SCARE_QUOTE_PATTERN 对 2-8 字中文短引的误报）
-QUOTE_CONTEXT_PHRASES = (
-    "原文",
-    "稿件",
-    "证据锚点",
-    "引自",
-    "文中写",
-)
-
-# 图表回引指代（精准匹配图/表编号或图表方位词，避免被"表明/表型/试图"等非图表词绕过）
-_FIGURE_TABLE_REF_RE = re.compile(
-    r"(?:[主附见如在]?[表图]\s*(?:[SＳ]?\d+|[一二三四五六七八九十]+|[中内注头格示例列栏])"
-    r"|[附主][表图]|图表|[表图](?=[：:称写标示]))"
-)
 _SENTENCE_BREAK_RE = re.compile(r"[。！？!?]")
-_TRAILING_CN_RE = re.compile(r"([一-鿿]+)$")
-_EVIDENCE_LINE_HEAD_RE = re.compile(r"^\s*(?:[\-\*•\d\.、（）\(\)【】\[\]]+\s*)*证据锚点\s*[：:]")
+_TRAILING_CN_RE = re.compile(r"([\u4e00-\u9fff]+)$")
+
+# 紧邻左引号前允许的间隔字符（可选单个冒号加零至多个水平空白）
+_QUOTE_GAP = r"(?:[：:])?[ \t]*"
+
+# 四类精确紧邻回引前缀
+_SUBJECT_DIRECT_QUOTE_RE = re.compile(
+    r"(?:原文|稿件|正文|文中|作者|摘要|引言|方法|结果|讨论|图注|表注|脚注|标题|结论)"
+    r"(?:中|里|处|仅|明确|直接)?"
+    r"(?:写到|写道|写为|写作|写着|写明|称|标注为|标示为|表述为|定义为|标为|标注|标示|记为|记作|列为)"
+    + _QUOTE_GAP
+    + r"$"
+)
+_BARE_DIRECT_QUOTE_RE = re.compile(
+    r"(?:引自|摘自|原话为|原文为|原句为|原词为|字样为|写作|写为|写到|写道|记为|标注为|表述为|定义为|标为)"
+    + _QUOTE_GAP
+    + r"$"
+)
+_FIG_TABLE_DIRECT_QUOTE_RE = re.compile(
+    r"(?:[主附]?[图表]\s*(?:[SＳ]?\d+|[一二三四五六七八九十]+)|图注|表注|图例|表头)"
+    r"(?:中|里|内|标题|注)?"
+    r"(?:标注为|标示为|显示为|标为|标注|标示|写为|写到|写道|称|记为|列为)"
+    + _QUOTE_GAP
+    + r"$"
+)
+_EVIDENCE_HEAD_DIRECT_QUOTE_RE = re.compile(
+    r"^\s*(?:[\-\*•\d\.、（）\(\)【】\[\]]+\s*)*证据锚点" + _QUOTE_GAP + r"$"
+)
+_COORDINATED_PREV_QUOTE_RE = re.compile(
+    rf'(?:"[^"\n]+"|{_CN_LQUOTE}[^{_CN_RQUOTE}\n]+{_CN_RQUOTE})'
+    r"[ \t]*(?:与|和|及|或|、|改为|混用为|替换为)[ \t]*$"
+)
 
 
 def _is_review_label_colon(before_colon: str) -> bool:
@@ -129,34 +145,40 @@ def _is_review_label_colon(before_colon: str) -> bool:
     return bool(m and m.group(1) in REVIEW_LABEL_PREFIXES)
 
 
-def _has_citation_marker(segment: str) -> bool:
-    if any(kw in segment for kw in QUOTE_CONTEXT_PHRASES):
+def _is_direct_citation_prefix(line: str, sent_start: int, rel_start: int) -> bool:
+    """递归判断单句内紧邻左引号之前是否命中四类精确回引前缀或并列回引链。"""
+    if rel_start <= 0:
+        return False
+    if sent_start == 0 and _EVIDENCE_HEAD_DIRECT_QUOTE_RE.match(line[:rel_start]):
         return True
-    return bool(_FIGURE_TABLE_REF_RE.search(segment))
+    before_in_sent = line[sent_start:rel_start]
+    if (
+        _SUBJECT_DIRECT_QUOTE_RE.search(before_in_sent)
+        or _BARE_DIRECT_QUOTE_RE.search(before_in_sent)
+        or _FIG_TABLE_DIRECT_QUOTE_RE.search(before_in_sent)
+    ):
+        return True
+    m_prev = _COORDINATED_PREV_QUOTE_RE.search(before_in_sent)
+    if m_prev:
+        prev_rel_start = sent_start + m_prev.start()
+        if prev_rel_start < rel_start:
+            return _is_direct_citation_prefix(line, sent_start, prev_rel_start)
+    return False
 
 
 def _is_quote_citation_context(text: str, start: int, end: int) -> bool:
-    """判断引号命中是否处于明确原文回引语境（同句含回引线索，或整行以证据锚点标签领起）。"""
+    """判断引号命中是否处于同一单句内的紧邻原文回引语境。"""
     line_start = text.rfind("\n", 0, start) + 1
     line_end = text.find("\n", end)
     if line_end == -1:
         line_end = len(text)
     line = text[line_start:line_end]
     rel_start = start - line_start
-    rel_end = end - line_start
 
-    # 证据锚点结构化字段整行均视为回引语境
-    if _EVIDENCE_LINE_HEAD_RE.match(line[:rel_start]):
-        return True
-
-    # 提取当前行内包含本次引号命中的单句（避免跨句把前句的"稿件/表1"泄露给后句真 scare quotes）
     sent_start = 0
     for sep in _SENTENCE_BREAK_RE.finditer(line, 0, rel_start):
         sent_start = sep.end()
-    next_sep = _SENTENCE_BREAK_RE.search(line, rel_end)
-    sent_end = next_sep.start() if next_sep else len(line)
-    sentence = line[sent_start:sent_end]
-    return _has_citation_marker(sentence)
+    return _is_direct_citation_prefix(line, sent_start, rel_start)
 
 
 def scan_text(text: str, allow_lists: bool = False) -> dict:
