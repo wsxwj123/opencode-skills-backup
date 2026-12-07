@@ -1,6 +1,6 @@
 ---
 name: reviewer-simulator
-version: 2.32.0
+version: 2.32.1
 description: 用于模拟高标准学术同行评审，对医学、生物、药学等领域的稿件执行法医式核查、目标期刊契合度评估与证据锚定式批评，输出结构化中文审稿报告（HTML 格式，写入用户当前工作目录）。每项批评须锚定稿件中的具体位置与证据，不作泛泛评述。触发词：模拟审稿、帮我审稿、预审、审稿报告、做reviewer、审一下这篇文章、投稿前自查、审稿人会怎么挑刺、这篇能不能中、peer review、simulate reviewer、review manuscript。路由说明：本技能模拟审稿人撰写审稿意见，针对已收到的审稿意见撰写回复应使用 reviewer-response-sci。
 ---
 

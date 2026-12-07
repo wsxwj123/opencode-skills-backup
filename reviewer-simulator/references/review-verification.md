@@ -109,7 +109,7 @@ python "$SKILL_DIR/scripts/proofread_report.py" "$WORKROOT/.report_draft.html"
 ```
 
 1. **`validate_report_html.py`**（硬门禁）：校验 21 个 `{{...}}` 占位符零残留，`#decisionVerdict` 与 `#finalRecommendationText` 一致且属于四档枚举，`VERDICT_CLASS` 一一对应。
-2. **`scan_report_humanize.py`**（硬门禁）：阻断套话主干与去 AI 三禁（装饰破折号、半角双引号与中文弯引号强调、解释性冒号），仅放行紧邻原文回引前缀与并列回引链，HTML 标签属性结构双引号豁免且不得改写。中文单句超 50 字与节奏为软提示。
+2. **`scan_report_humanize.py`**（硬门禁）：阻断套话主干与去 AI 三禁（装饰破折号、半角双引号与中文弯引号强调、解释性冒号），仅放行紧邻原文回引前缀与并列回引链，HTML 标签属性结构双引号豁免且不得改写。中文单句超 50 字与节奏为软提示。中文短语引号写法与例句见 `references/review-report-spec.md` 第一节。
 3. **`proofread_report.py`**（软门禁，对应 DoD `B10`）：对可见正文做拼写、中英标点混用与上下标裸写体检，恒退出码 0。
 4. **校验失败停等用户指令**：前两条硬门禁任一未通过时，**不得静默修改后直接交付**，必须停下向用户说明具体失败项与位置，等待用户指令后再修并复跑。若脚本缺失或环境报错，须在报告头部注明自动校验不可用并逐项人工确认。
 

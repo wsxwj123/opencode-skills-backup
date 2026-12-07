@@ -36,7 +36,10 @@ python "$SKILL_DIR/scripts/methods_terms.py" --manuscript <稿件> --project-roo
 python "$SKILL_DIR/scripts/si_index.py" --supplementary <SI文件> --manuscript <主文> --project-root "$WORKROOT"
 ```
 
-`si_index.py` 开始处理前先移除目录下已有的 `supplementary_index.json`，退出码 2 时不生成新索引且标准输出为空。触发退出码 2 的情形包括文本非 UTF-8、补充材料或主文为空，以及单类零识别交人工核对。当主文引用补充图而补充材料识别出 0 张附图，或主文引用补充表而补充材料识别出 0 张附表时，脚本均返回退出码 2 并点明未识别类别。此时把 stderr 原文转告用户并停下，不得按未提供补充材料的从宽口径继续，不得自行认定主文引用的补充图表缺失，也不得使用目录里先前留下的索引文件。用户人工核对后若答复是题注写法问题，请用户把题注改成可识别写法后重跑；若答复补充材料里确实没有某些图表，把这些项作为缺失写入报告并注明经用户人工核对确认。
+`si_index.py` 开始处理前先移除目录下已有的 `supplementary_index.json`，退出码 2 时不生成新索引且标准输出为空。触发退出码 2 的情形包括文本非 UTF-8、补充材料或主文为空，以及单类零识别交人工核对。当主文引用补充图而补充材料识别出 0 张附图，或主文引用补充表而补充材料识别出 0 张附表时，脚本均返回退出码 2 并点明未识别类别。此时把 stderr 原文转告用户并停下。用户答复之前，不得按未提供补充材料的从宽口径继续，不得自行认定主文引用的补充图表缺失。同时不得使用目录里先前留下的索引文件。收到用户答复须用 `session_journal.py log` 留痕，按三类处置：
+1. 题注写法问题。请用户改可识别写法后重跑。
+2. 确无对应图表。写入缺失并注明经用户人工核对确认。
+3. 位于另一文件。第一步请用户提供并与现有补充材料合并为单个 `.md`、`.txt` 或 `.docx` 后重跑 `si_index.py`，后续 `fact_verify.py pack --supplementary` 与 `finalize_report.py pack-dod --supplementary` 均用合并文件。第二步仅在用户明确不提供时不带 `--manuscript` 重跑 `si_index.py`，生成仅含自身图表与小节的索引。三点约束如下：`missing_in_si` 为空与 `si_methods_missing` 为 `false` 不作无缺失依据，补充方法改看 `has_methods_section`；已识别类由 R3 拿 `figures` 或 `tables` 清单对照主文引用；未提供类不判缺失，并在报告注明该类补充材料未提供、相关引用未经核对。
 
 | 锚脚本 | 产物与核心字段（位于 `$WORKROOT`） | 权威度与消费方 | 三态与降级规则 |
 |---|---|---|---|

@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## [2.32.1] - 2026-12-07
+
+补齐两处拦截后的文档与提示文案，不改判定逻辑与参数：
+- `si_index.py` 与 `review-panel-and-anchors.md`。单类零识别提示增另一文件原因与合并重跑说明。第二节补第三种答复两步办法、无主文索引三点约束及留痕要求，收窄从宽禁令。
+- `humanizer_zh.py`、`review-report-spec.md` 与 `review-verification.md`。扩展 `scare_quotes` 建议含紧邻回引改法。报告规范补 6 条放行例句与去引号规则，核查规范加指向说明。
+
 ## [2.32.0] - 2026-12-07
 
 外部重构复查缺陷修复轮：
